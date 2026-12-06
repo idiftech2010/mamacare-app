@@ -16,6 +16,7 @@ import { useAuth } from '@/contexts/AuthContext';
 import { toast } from 'sonner';
 import { API_BASE_URL } from '@/lib/api';
 import { getPreviousPregnancyOutcomeCode } from '@/lib/assessmentReport';
+import { getHighestScreeningLevel, getAssessmentStage, summarizePregnancyStageRisks } from '@/lib/pregnancyRiskSummary';
 
 interface Doctor {
   id: string;
@@ -65,18 +66,27 @@ interface RecordData {
     systolicBP?: number;
     diastolicBP?: number;
     bloodSugar?: number;
+    bloodSugarUnit?: string;
     bodyTemp?: number;
     heartRate?: number;
   };
   pregnancyWeek?: number;
+  careStage?: 'antenatal' | 'delivery' | 'postpartum';
+  postpartumDay?: number;
   symptoms?: string[];
   notes?: string;
   previousPregnancyOutcomeCode?: number;
   previousPregnancyHistory?: {
+    gravida?: number | null;
+    para?: number | null;
+    liveBirths?: number | null;
+    pregnancyLosses?: number | null;
+    previousCesareanSections?: number | null;
     outcomes?: string[];
     complications?: string[];
     previousPregnancyOutcomeCode?: number;
     previousMultiplePregnancy?: boolean | null;
+    deliveryMethods?: string[];
     unknown?: boolean;
   };
   result: {
@@ -691,6 +701,33 @@ const { getToken, isAdmin, isSuperadmin } = useAuth();
     exportToXLSX(recordsData, 'assessment_records');
   };
 
+  const buildStageRiskExportRows = (sourceRecords: RecordData[]) => summarizePregnancyStageRisks(sourceRecords).map(summary => {
+    const patient = users.find(user => user.id === summary.userId);
+    return {
+      'Patient ID': summary.userId,
+      'Patient Name': patient?.name || 'Unknown',
+      'Patient Email': patient?.email || 'Unknown',
+      'Pregnancy Stage': summary.stage,
+      'Assessments in Stage': summary.assessmentCount,
+      'Highest Recorded Screening Level': summary.highestScreeningLevel,
+      'Latest Screening Level': summary.latestScreeningLevel,
+      'Highest Recorded Rule-Based Score': summary.highestRecordedScore ?? '',
+      'Postpartum Day(s)': summary.postpartumDays.join(', '),
+      'Observed Vital Ranges': summary.observedVitals.map(item => `${item.label}: ${item.minimum === item.maximum ? item.minimum : `${item.minimum}-${item.maximum}`} ${item.unit} (${item.readings} reading${item.readings === 1 ? '' : 's'})`).join('; '),
+      'Risk Factors Across Stage': summary.factors.join('; '),
+      'Symptoms Across Stage': summary.symptoms.join('; '),
+      'Previous Pregnancy History': summary.previousPregnancyHistory.join('; '),
+      'Latest Assessment': new Date(summary.latestAssessmentAt).toLocaleString(),
+      'Interpretation': 'Historical screening summary only; not a maternal-mortality prediction or substitute for clinical judgment. Only stages with saved assessments are included; missing stages indicate missing data, not low risk. Distinct pregnancy episodes are not identified, so review dates when records may span multiple pregnancies.',
+    };
+  });
+
+  const exportStageRisks = (format: 'csv' | 'xlsx', sourceRecords: RecordData[] = records, filename = 'stage_risk_summary') => {
+    const rows = buildStageRiskExportRows(sourceRecords);
+    if (format === 'csv') exportToCSV(rows, filename);
+    else exportToXLSX(rows, filename);
+  };
+
   const exportDoctors = () => {
     const doctorsData = doctors.map(d => ({
       'ID': d.id,
@@ -751,6 +788,8 @@ const { getToken, isAdmin, isSuperadmin } = useAuth();
   const getPatientRecords = (patientId: string) => {
     return records.filter(r => r.userId === patientId);
   };
+
+  const getPatientStageSummaries = (patientId: string) => summarizePregnancyStageRisks(getPatientRecords(patientId));
 
   const handleCreateClinician = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -980,6 +1019,12 @@ const { getToken, isAdmin, isSuperadmin } = useAuth();
             }}
           >
             <FileJson className="w-4 h-4" /> CSV
+          </Button>
+          <Button variant="outline" size="sm" onClick={() => exportStageRisks('xlsx')}>
+            <Table2 className="w-4 h-4" /> Stage risk XLSX
+          </Button>
+          <Button variant="outline" size="sm" onClick={() => exportStageRisks('csv')}>
+            <FileJson className="w-4 h-4" /> Stage risk CSV
           </Button>
         </div>
       </CardHeader>
@@ -1677,6 +1722,33 @@ const { getToken, isAdmin, isSuperadmin } = useAuth();
                   </div>
                 </div>
 
+                {getPatientStageSummaries(selectedPatient.id).length > 0 && (
+                  <div className="rounded-lg border border-blue-100 bg-blue-50/50 p-4">
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div>
+                        <h3 className="font-semibold text-lg">Longitudinal screening by stage</h3>
+                        <p className="text-sm text-gray-600">Highest recorded screening level across all available stages: <strong>{getHighestScreeningLevel(getPatientRecords(selectedPatient.id)).toUpperCase()}</strong></p>
+                      </div>
+                      <div className="flex flex-wrap gap-2">
+                        <Button variant="outline" size="sm" onClick={() => exportStageRisks('csv', getPatientRecords(selectedPatient.id), `patient_${selectedPatient.id}_stage_risks`)}>Download stage risks CSV</Button>
+                        <Button variant="outline" size="sm" onClick={() => exportStageRisks('xlsx', getPatientRecords(selectedPatient.id), `patient_${selectedPatient.id}_stage_risks`)}>Download stage risks XLSX</Button>
+                      </div>
+                    </div>
+                    <p className="text-xs text-gray-500 mt-2">Summary of recorded rule-based screenings, vitals, symptoms, and previous-pregnancy factors. This is not a maternal-mortality prediction or a diagnosis. Only stages with saved assessments are shown; missing stages indicate missing data, not low risk. Records are grouped by stage across the patient's history because distinct pregnancy episodes are not yet identified; review dates if records may span multiple pregnancies.</p>
+                    <div className="mt-4 space-y-3">
+                      {getPatientStageSummaries(selectedPatient.id).map(summary => (
+                        <div key={summary.stage} className="rounded-md bg-white p-3 text-sm">
+                          <p className="font-semibold">{summary.stage}: {summary.highestScreeningLevel.toUpperCase()} highest recorded ({summary.latestScreeningLevel} latest), {summary.assessmentCount} assessment{summary.assessmentCount === 1 ? '' : 's'}</p>
+                          {summary.postpartumDays.length > 0 && <p className="mt-1 text-gray-600">Postpartum day(s): {summary.postpartumDays.join(', ')}</p>}
+                          {summary.observedVitals.length > 0 && <p className="mt-1 text-gray-600">Observed vitals: {summary.observedVitals.map(item => `${item.label} ${item.minimum === item.maximum ? item.minimum : `${item.minimum}-${item.maximum}`} ${item.unit}`).join('; ')}</p>}
+                          <p className="mt-1 text-gray-600">Recorded factors: {summary.factors.join('; ') || 'None recorded'}</p>
+                          <p className="mt-1 text-gray-600">Previous-pregnancy history: {summary.previousPregnancyHistory.join('; ') || 'None recorded'}</p>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
                 {/* Assessment History */}
                 {getPatientRecords(selectedPatient.id).length > 0 && (
                   <div>
@@ -1689,6 +1761,7 @@ const { getToken, isAdmin, isSuperadmin } = useAuth();
                               <p className="font-medium text-sm">
                                 {new Date(record.timestamp).toLocaleDateString()}
                               </p>
+                              <p className="text-xs text-gray-500">{getAssessmentStage(record)}{record.careStage === 'postpartum' && record.postpartumDay !== undefined ? ` · day ${record.postpartumDay}` : ''}</p>
                               <p className="text-xs text-gray-500">
                                 Score: {record.result.score} | {record.result.alertStatus || 'Routine Monitoring'}
                               </p>

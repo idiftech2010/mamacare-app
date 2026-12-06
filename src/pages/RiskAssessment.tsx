@@ -60,6 +60,8 @@ interface RiskResult {
   id?: string;
   result: RiskResultData;
   pregnancyWeek?: number;
+  careStage?: 'antenatal' | 'delivery' | 'postpartum';
+  postpartumDay?: number;
   symptoms?: string[];
   notes?: string;
   timestamp: string;
@@ -124,6 +126,8 @@ export default function RiskAssessment() {
     bodyTemp: '',
     heartRate: '',
     pregnancyWeek: '',
+    careStage: 'antenatal',
+    postpartumDay: '',
   });
 
   // Fetch past assessments on mount
@@ -270,7 +274,9 @@ export default function RiskAssessment() {
           bloodSugarUnit: formData.bloodSugarUnit,
           bodyTemp: parseFloat(formData.bodyTemp),
           heartRate: parseInt(formData.heartRate),
-          pregnancyWeek: formData.pregnancyWeek ? parseInt(formData.pregnancyWeek) : undefined,
+          pregnancyWeek: formData.careStage !== 'postpartum' && formData.pregnancyWeek ? parseInt(formData.pregnancyWeek) : undefined,
+          careStage: formData.careStage,
+          postpartumDay: formData.careStage === 'postpartum' && formData.postpartumDay ? parseInt(formData.postpartumDay) : undefined,
           patientId: selectedPatientId || undefined,
           symptoms: selectedSymptoms.filter(s => s !== 'None'),
           notes: additionalNotes,
@@ -328,9 +334,10 @@ export default function RiskAssessment() {
     return Math.max(0, Math.min(100, Math.round(score)));
   };
 
-  const latestAssessment = pastAssessments[0] || riskResult || null;
+  const latestAssessment = riskResult || pastAssessments[0] || null;
   const latestHealthScore = latestAssessment ? getHealthScore(latestAssessment.result.score) : null;
-  const pregnancyWeekValue = latestAssessment?.pregnancyWeek;
+  const isPostpartumCare = latestAssessment?.careStage === 'postpartum';
+  const pregnancyWeekValue = isPostpartumCare ? undefined : latestAssessment?.pregnancyWeek;
   const pregnancyProgress = pregnancyWeekValue
     ? Math.min(100, Math.max(0, (pregnancyWeekValue / 40) * 100))
     : 0;
@@ -340,7 +347,11 @@ export default function RiskAssessment() {
     .slice(0, 8)
     .reverse()
     .map((assessment, index) => ({
-      name: assessment.pregnancyWeek ? `W${assessment.pregnancyWeek}` : `Rec ${index + 1}`,
+      name: assessment.careStage === 'postpartum'
+        ? `PPD${assessment.postpartumDay ?? ''}`
+        : assessment.careStage === 'delivery'
+          ? 'Delivery'
+          : assessment.pregnancyWeek ? `W${assessment.pregnancyWeek}` : `Rec ${index + 1}`,
       score: assessment.result.score,
       level: assessment.result.level,
     }));
@@ -392,17 +403,30 @@ export default function RiskAssessment() {
                     />
                   </div>
                   <div className="space-y-2">
+                    <Label className="text-white flex items-center gap-2">Stage of care</Label>
+                    <select value={formData.careStage} onChange={(event) => handleInputChange('careStage', event.target.value)} className="w-full rounded-md border border-white/20 bg-white px-3 py-2 text-gray-900">
+                      <option value="antenatal">Pregnancy care (trimester)</option>
+                      <option value="delivery">Delivery care</option>
+                      <option value="postpartum">Postpartum care</option>
+                    </select>
+                  </div>
+                  {formData.careStage !== 'postpartum' && <div className="space-y-2">
                     <Label className="text-white flex items-center gap-2">
-                      <Calendar className="w-4 h-4" /> Weeks Pregnant
+                      <Calendar className="w-4 h-4" /> {formData.careStage === 'delivery' ? 'Weeks pregnant at delivery' : 'Weeks pregnant'}
                     </Label>
                     <Input
                       type="number"
-                      placeholder="e.g., 4"
+                      min="1"
+                      placeholder="e.g., 24"
                       value={formData.pregnancyWeek}
                       onChange={(e) => handleInputChange('pregnancyWeek', e.target.value)}
                       className="bg-white border-white/20 text-gray-900 placeholder:text-gray-500"
                     />
-                  </div>
+                  </div>}
+                  {formData.careStage === 'postpartum' && <div className="space-y-2">
+                    <Label className="text-white flex items-center gap-2"><Calendar className="w-4 h-4" /> Days since delivery</Label>
+                    <Input type="number" min="0" step="1" placeholder="e.g., 7" value={formData.postpartumDay} onChange={(event) => handleInputChange('postpartumDay', event.target.value)} className="bg-white border-white/20 text-gray-900 placeholder:text-gray-500" />
+                  </div>}
                   <div className="space-y-2">
                     <Label className="text-white flex items-center gap-2">
                       <Heart className="w-4 h-4" /> {t('systolicBP')}
@@ -568,6 +592,7 @@ export default function RiskAssessment() {
                       {getRiskIcon(riskResult.result.level)}
                       <div>
                         <p className="text-sm opacity-70">{t('riskAssessmentResult')}</p>
+                        <p className="text-xs opacity-70">{riskResult.careStage === 'postpartum' ? `Postpartum care${riskResult.postpartumDay !== undefined ? ` · day ${riskResult.postpartumDay}` : ''}` : riskResult.careStage === 'delivery' ? `Delivery care${riskResult.pregnancyWeek ? ` · week ${riskResult.pregnancyWeek}` : ''}` : riskResult.pregnancyWeek ? `Pregnancy care · week ${riskResult.pregnancyWeek}` : 'Pregnancy stage not recorded'}</p>
                         <p className={`font-display text-4xl font-bold ${
                           riskResult.result.level === 'low' ? 'text-green-600' :
                           riskResult.result.level === 'medium' ? 'text-amber-600' : 'text-red-600'
@@ -691,22 +716,26 @@ export default function RiskAssessment() {
                       <div>
                         <p className="text-sm uppercase tracking-[0.2em] text-white/80">Pregnancy Journey</p>
                         <h2 className="mt-3 text-3xl font-bold">
-                          {pregnancyWeekValue ? `Week ${pregnancyWeekValue}` : 'Track your pregnancy progress'}
+                          {isPostpartumCare ? 'Postpartum care' : pregnancyWeekValue ? `Week ${pregnancyWeekValue}` : 'Track your pregnancy progress'}
                         </h2>
                         <p className="mt-2 max-w-2xl text-sm text-white/90">
-                          {pregnancyWeekValue
+                          {isPostpartumCare
+                            ? 'Continue recording postpartum assessments and symptoms for care-team review.'
+                            : pregnancyWeekValue
                             ? `${weeksLeft} weeks until your expected due date.`
                             : 'Add your pregnancy week above to see personalized journey insights and progress.'}
                         </p>
                       </div>
                       <div className="rounded-full bg-white/10 px-4 py-3 text-sm font-semibold">
-                        {pregnancyWeekValue ? `${pregnancyProgress.toFixed(0)}% complete` : 'Awaiting week data'}
+                        {isPostpartumCare
+                          ? `Postpartum${latestAssessment?.postpartumDay !== undefined ? ` · day ${latestAssessment.postpartumDay}` : ''}`
+                          : pregnancyWeekValue ? `${pregnancyProgress.toFixed(0)}% complete` : 'Awaiting week data'}
                       </div>
                     </div>
 
-                    <div className="mt-6 rounded-full bg-white/20 p-1">
+                    {!isPostpartumCare && <div className="mt-6 rounded-full bg-white/20 p-1">
                       <div className="h-3 rounded-full bg-white/90 transition-all" style={{ width: `${pregnancyProgress}%` }} />
-                    </div>
+                    </div>}
                   </div>
 
                   <div className="grid lg:grid-cols-3 gap-4">
@@ -784,6 +813,7 @@ export default function RiskAssessment() {
                             {assessment.pregnancyWeek && (
                               <p className="text-xs text-gray-400">Week {assessment.pregnancyWeek}</p>
                             )}
+                            {assessment.careStage === 'postpartum' && <p className="text-xs text-gray-400">Postpartum{assessment.postpartumDay !== undefined ? ` · day ${assessment.postpartumDay}` : ''}</p>}
                           </div>
                         </div>
                         <div className="flex items-center gap-3">

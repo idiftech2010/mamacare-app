@@ -4,9 +4,11 @@ export interface AssessmentReportRecord {
   id?: string;
   timestamp: string;
   pregnancyWeek?: number;
+  careStage?: 'antenatal' | 'delivery' | 'postpartum';
+  postpartumDay?: number;
   symptoms?: string[];
   notes?: string;
-  vitals?: Record<string, number>;
+  vitals?: Record<string, number | string>;
   previousPregnancyOutcomeCode?: number;
   previousPregnancyHistory?: {
     gravida?: number | null;
@@ -71,6 +73,12 @@ export function downloadAssessmentReport(records: AssessmentReportRecord[], pati
   records.slice().sort((left, right) => new Date(left.timestamp).getTime() - new Date(right.timestamp).getTime()).forEach((record, index) => {
     y += 3;
     addText(`Assessment ${index + 1}: ${new Date(record.timestamp).toLocaleString()}`, { bold: true, size: 12 });
+    const careStage = record.careStage === 'postpartum'
+      ? `Postpartum care${record.postpartumDay !== undefined ? `, day ${record.postpartumDay}` : ''}`
+      : record.careStage === 'delivery'
+        ? `Delivery care${record.pregnancyWeek ? `, week ${record.pregnancyWeek}` : ''}`
+        : record.pregnancyWeek ? `Pregnancy care, week ${record.pregnancyWeek}` : 'Care stage not recorded';
+    addText(`Stage: ${careStage}`);
     addText(`Risk: ${record.result.level.toUpperCase()} | Score: ${record.result.score} | Confidence: ${valueOrNone(record.result.confidence)}${record.pregnancyWeek ? ` | Pregnancy week: ${record.pregnancyWeek}` : ''}`);
     const vitals = record.vitals || {};
     addText(`Vitals: Age ${valueOrNone(vitals.age)}, BP ${valueOrNone(vitals.systolicBP)}/${valueOrNone(vitals.diastolicBP)} mmHg, Blood sugar ${valueOrNone(vitals.bloodSugar)}, Temperature ${valueOrNone(vitals.bodyTemp)} C, Heart rate ${valueOrNone(vitals.heartRate)} bpm`);
