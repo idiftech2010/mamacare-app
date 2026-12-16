@@ -93,10 +93,9 @@ const symptomsList = [
 ];
 
 const historyGroups = [
-  { key: 'outcomes', label: 'Previous Pregnancy Outcome', options: ['No previous pregnancy', 'Previous pregnancy with no reported complication', 'Live birth', 'Stillbirth', 'Neonatal death', 'Miscarriage', 'Recurrent miscarriage', 'Termination of pregnancy', 'Termination for medical or fetal reason', 'Ectopic pregnancy', 'Molar pregnancy', 'Pregnancy loss, outcome unspecified'] },
+  { key: 'outcomes', label: 'Previous Pregnancy Outcome', options: ['No previous pregnancy', 'Previous pregnancy with no reported complication', 'Live birth', 'Stillbirth', 'Neonatal death', 'Miscarriage', 'Recurrent miscarriage', 'Termination of pregnancy', 'Termination for medical or fetal reason', 'Ectopic pregnancy', 'Molar pregnancy', 'Pregnancy loss, outcome unspecified', 'Previous multiple pregnancy', 'Previous pregnancy with multiple births', 'Previous pregnancy outcome unknown'] },
   { key: 'deliveryMethods', label: 'Previous Delivery Method', options: ['No previous delivery', 'Spontaneous vaginal delivery', 'Assisted vaginal delivery', 'Caesarean section', 'Emergency Caesarean section', 'Elective Caesarean section', 'Instrumental delivery', 'Delivery method unknown'] },
-  { key: 'complications', label: 'Previous Pregnancy Complications', options: ['pre-eclampsia', 'gestational hypertension', 'eclampsia', 'gestational diabetes', 'postpartum haemorrhage', 'antepartum haemorrhage', 'preterm birth', 'premature rupture of membranes', 'fetal growth restriction', 'small-for-gestational-age baby', 'placental abruption', 'placenta previa', 'anaemia in pregnancy', 'maternal infection', 'obstructed labour', 'prolonged labour', 'birth trauma', 'ICU admission during pregnancy or childbirth', 'maternal near-miss event', 'blood transfusion', 'uterine surgery', 'pregnancy complication, other', 'No known previous complication', 'Unknown previous pregnancy history'] },
-  { key: 'history', label: 'Previous Pregnancy History', options: ['Gravida', 'Para', 'Number of previous live births', 'Number of previous pregnancy losses', 'Number of previous Caesarean sections', 'Previous multiple pregnancy', 'Previous pregnancy with multiple births', 'Previous pregnancy outcome unknown'] },
+  { key: 'complications', label: 'Previous Pregnancy Complications', options: ['pre-eclampsia', 'gestational hypertension', 'eclampsia', 'gestational diabetes', 'postpartum haemorrhage', 'antepartum haemorrhage', 'preterm birth', 'premature rupture of membranes', 'fetal growth restriction', 'small-for-gestational-age baby', 'placental abruption', 'placenta previa', 'anaemia in pregnancy', 'maternal infection', 'obstructed labour', 'prolonged labour', 'birth trauma', 'ICU admission during pregnancy or childbirth', 'maternal near-miss event', 'blood transfusion', 'uterine surgery', 'pregnancy complication, other', 'No known previous complication'] },
 ] as const;
 
 const initialHistory: PreviousPregnancyHistory = { gravida: null, para: null, liveBirths: null, pregnancyLosses: null, previousCesareanSections: null, previousMultiplePregnancy: null, outcomes: [], deliveryMethods: [], complications: [], unknown: false };
@@ -105,15 +104,11 @@ export default function RiskAssessment() {
   const { t } = useLanguage();
   const { isAuthenticated, getToken, user } = useAuth();
   const canEnterPreviousHistory = ['clinician', 'data_entry', 'admin', 'superadmin'].includes(user?.role);
-  const patientHistoryGroups = historyGroups.map(group => group.key === 'history'
-    ? { ...group, options: group.options.filter(option => !['Gravida', 'Para', 'Number of previous live births', 'Number of previous pregnancy losses', 'Number of previous Caesarean sections'].includes(option)) }
-    : group).filter(group => group.key === 'history');
   const [isAssessing, setIsAssessing] = useState(false);
   const [riskResult, setRiskResult] = useState<RiskResult | null>(null);
   const [pastAssessments, setPastAssessments] = useState<RiskResult[]>([]);
   const [selectedSymptoms, setSelectedSymptoms] = useState<string[]>([]);
   const [previousPregnancyHistory, setPreviousPregnancyHistory] = useState<PreviousPregnancyHistory>(initialHistory);
-  const [selectedHistoryFields, setSelectedHistoryFields] = useState<string[]>([]);
   const [additionalNotes, setAdditionalNotes] = useState('');
   const [patients, setPatients] = useState<Array<{ id: string; patientId: string; name: string }>>([]);
   const [selectedPatientId, setSelectedPatientId] = useState('');
@@ -184,49 +179,53 @@ export default function RiskAssessment() {
   };
 
   const updateHistoryCount = (field: keyof Pick<PreviousPregnancyHistory, 'gravida' | 'para' | 'liveBirths' | 'pregnancyLosses' | 'previousCesareanSections'>, value: string) => {
-    setPreviousPregnancyHistory(prev => ({ ...prev, [field]: value === '' ? null : Number(value) }));
+    const hasPreviousPregnancy = value !== '' && Number(value) > 0;
+    setPreviousPregnancyHistory(prev => ({
+      ...prev,
+      [field]: value === '' ? null : Number(value),
+      outcomes: hasPreviousPregnancy
+        ? prev.outcomes.filter(item => item !== 'No previous pregnancy' && item !== 'Previous pregnancy outcome unknown')
+        : prev.outcomes,
+      deliveryMethods: hasPreviousPregnancy ? prev.deliveryMethods.filter(item => !item.toLowerCase().includes('unknown')) : prev.deliveryMethods,
+      complications: hasPreviousPregnancy ? prev.complications.filter(item => !item.toLowerCase().includes('unknown')) : prev.complications,
+      unknown: hasPreviousPregnancy ? false : prev.unknown,
+    }));
   };
 
-  const getHistoryValues = (groupKey: string) => groupKey === 'history' ? selectedHistoryFields : previousPregnancyHistory[groupKey as 'outcomes' | 'deliveryMethods' | 'complications'];
+  const getHistoryValues = (groupKey: 'outcomes' | 'deliveryMethods' | 'complications') => previousPregnancyHistory[groupKey];
 
-  const addHistoryValue = (groupKey: string, option: string) => {
+  const addHistoryValue = (groupKey: 'outcomes' | 'deliveryMethods' | 'complications', option: string) => {
     if (!option) return;
-    if (option === 'None') {
-      if (groupKey === 'history') setSelectedHistoryFields([]);
-      else setPreviousPregnancyHistory(prev => ({ ...prev, [groupKey]: [] }));
-      return;
-    }
-    if (groupKey === 'history') {
-      setSelectedHistoryFields(prev => prev.includes(option) ? prev : [...prev, option]);
-      if (option === 'Previous multiple pregnancy' || option === 'Previous pregnancy with multiple births') {
-        setPreviousPregnancyHistory(prev => ({ ...prev, previousMultiplePregnancy: true }));
-      } else if (option === 'Previous pregnancy outcome unknown') {
-        setPreviousPregnancyHistory(prev => ({ ...prev, unknown: true, outcomes: ['Previous pregnancy outcome unknown'] }));
-      }
-      return;
-    }
     if (groupKey === 'outcomes' && option === 'No previous pregnancy') {
       setPreviousPregnancyHistory({ ...initialHistory, outcomes: [option] });
       return;
     }
-    if (option === 'Unknown previous pregnancy history' || option === 'Previous pregnancy outcome unknown') {
-      setPreviousPregnancyHistory({ ...initialHistory, unknown: true, complications: option === 'Unknown previous pregnancy history' ? [option] : [], outcomes: option === 'Previous pregnancy outcome unknown' ? [option] : [] });
+    if (groupKey === 'outcomes' && option === 'Previous pregnancy outcome unknown') {
+      setPreviousPregnancyHistory({ ...initialHistory, unknown: true, outcomes: [option] });
       return;
     }
-    setPreviousPregnancyHistory(prev => ({ ...prev, unknown: false, [groupKey]: prev[groupKey as 'outcomes' | 'deliveryMethods' | 'complications'].includes(option) ? prev[groupKey as 'outcomes' | 'deliveryMethods' | 'complications'] : [...prev[groupKey as 'outcomes' | 'deliveryMethods' | 'complications'], option] }));
+    setPreviousPregnancyHistory(prev => {
+      const multiplePregnancySelected = groupKey === 'outcomes'
+        && (prev.outcomes.includes('Previous multiple pregnancy') || prev.outcomes.includes('Previous pregnancy with multiple births') || option === 'Previous multiple pregnancy' || option === 'Previous pregnancy with multiple births');
+      return {
+        ...prev,
+        previousMultiplePregnancy: multiplePregnancySelected ? true : prev.previousMultiplePregnancy,
+        unknown: false,
+        outcomes: prev.outcomes.filter(value => value !== 'No previous pregnancy' && value !== 'Previous pregnancy outcome unknown'),
+        [groupKey]: prev[groupKey].includes(option) ? prev[groupKey] : [...prev[groupKey], option],
+      };
+    });
   };
 
-  const removeHistoryValue = (groupKey: string, option: string) => {
-    if (groupKey === 'history') {
-      setSelectedHistoryFields(prev => prev.filter(value => value !== option));
-      if (option === 'Previous multiple pregnancy' || option === 'Previous pregnancy with multiple births') {
-        setPreviousPregnancyHistory(prev => ({ ...prev, previousMultiplePregnancy: null }));
-      } else if (option === 'Previous pregnancy outcome unknown') {
-        setPreviousPregnancyHistory(prev => ({ ...prev, unknown: false, outcomes: prev.outcomes.filter(value => value !== option) }));
-      }
-    } else {
-      setPreviousPregnancyHistory(prev => ({ ...prev, [groupKey]: prev[groupKey as 'outcomes' | 'deliveryMethods' | 'complications'].filter(value => value !== option) }));
-    }
+  const removeHistoryValue = (groupKey: 'outcomes' | 'deliveryMethods' | 'complications', option: string) => {
+    setPreviousPregnancyHistory(prev => ({
+      ...prev,
+      previousMultiplePregnancy: groupKey === 'outcomes' && ['Previous multiple pregnancy', 'Previous pregnancy with multiple births'].includes(option)
+        ? (prev.outcomes.some(value => value !== option && ['Previous multiple pregnancy', 'Previous pregnancy with multiple births'].includes(value)) ? true : null)
+        : prev.previousMultiplePregnancy,
+      unknown: option === 'Previous pregnancy outcome unknown' ? false : prev.unknown,
+      [groupKey]: prev[groupKey].filter(value => value !== option),
+    }));
   };
 
   const assessRisk = async () => {
@@ -497,16 +496,15 @@ export default function RiskAssessment() {
 
                 {/* Previous Pregnancy History */}
                 <div className="mt-8 border-t border-white/10 pt-6">
-                  <Label className="text-white text-lg">Previous Pregnancy Outcomes and Complications</Label>
-                  <p className="text-white/60 text-sm mt-2 mb-4">Previous pregnancy outcomes and complications may help identify patterns of maternal risk. Select all that apply. This information supports risk assessment and does not replace professional medical evaluation.</p>
+                  <Label className="text-white text-lg">Previous Pregnancy History, Outcomes and Complications</Label>
+                  <p className="text-white/60 text-sm mt-2 mb-4">Select all that apply. “Previous multiple pregnancy” records twins, triplets, or more; “Previous pregnancy with multiple births” records two or more babies delivered from one pregnancy. The latter does not specify whether the babies were liveborn. This information supports screening and does not replace professional medical evaluation.</p>
                   <div className="space-y-4">
-                    {(canEnterPreviousHistory ? historyGroups : patientHistoryGroups).map(group => {
+                    {historyGroups.map(group => {
                       const selectedValues = getHistoryValues(group.key);
                       return <div key={group.key} className="space-y-2">
                         <Label className="text-white/90">{group.label}</Label>
                         <select value="" onChange={(event) => addHistoryValue(group.key, event.target.value)} className="w-full rounded-md border border-white/20 bg-white px-3 py-2 text-gray-900">
                           <option value="" className="text-black">Select an option...</option>
-                          <option value="None" className="text-black">None</option>
                           {group.options.map(option => <option key={option} value={option} className="text-black">{option}</option>)}
                         </select>
                         {selectedValues.length > 0 && <div className="flex flex-wrap gap-2">{selectedValues.map(option => <span key={option} className="inline-flex items-center gap-1 rounded-full bg-mamacare-coral px-3 py-1 text-xs text-white">{option}<button type="button" aria-label={`Remove ${option}`} onClick={() => removeHistoryValue(group.key, option)}><X className="h-3 w-3" /></button></span>)}</div>}
@@ -515,12 +513,12 @@ export default function RiskAssessment() {
                   </div>
                   {canEnterPreviousHistory && <div className="mt-6 border-t border-white/10 pt-4">
                     <Label className="text-white/90">Previous Pregnancy History Details</Label>
+                    <p className="text-white/60 text-xs mt-1">These counts summarize the history; they are not outcome selections.</p>
                     <div className="grid sm:grid-cols-2 gap-3 mt-3">
-                      {([['gravida', 'Gravida'], ['para', 'Para'], ['liveBirths', 'Number of previous live births'], ['pregnancyLosses', 'Number of previous pregnancy losses'], ['previousCesareanSections', 'Number of previous Caesarean sections']] as const).map(([field, label]) => (
+                      {([['gravida', 'Gravida (number of pregnancies, including this one)'], ['para', 'Para (number of pregnancies reaching birth/viability; not number of babies)'], ['liveBirths', 'Number of previous live births'], ['pregnancyLosses', 'Number of previous pregnancy losses'], ['previousCesareanSections', 'Number of previous Caesarean sections']] as const).map(([field, label]) => (
                         <div key={field} className="space-y-1"><Label className="text-white/80 text-xs">{label}</Label><Input type="number" min="0" value={previousPregnancyHistory[field] ?? ''} onChange={(event) => updateHistoryCount(field, event.target.value)} className="bg-white border-white/20 text-gray-900 placeholder:text-gray-500" /></div>
                       ))}
                     </div>
-                    {selectedHistoryFields.some(value => value === 'Previous multiple pregnancy' || value === 'Previous pregnancy with multiple births') && <label className="flex items-center gap-2 text-sm text-white/80 mt-4"><input type="checkbox" checked={previousPregnancyHistory.previousMultiplePregnancy === true} onChange={(event) => setPreviousPregnancyHistory(prev => ({ ...prev, previousMultiplePregnancy: event.target.checked }))} /> Previous multiple pregnancy</label>}
                   </div>}
                 </div>
 
