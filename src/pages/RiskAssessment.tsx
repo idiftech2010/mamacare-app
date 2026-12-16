@@ -42,6 +42,18 @@ interface RiskResultData {
   urgentSymptoms?: string[];
 }
 
+interface ResearchModelResult {
+  status: 'disabled' | 'unavailable' | 'available';
+  prediction?: {
+    modelVersion: string;
+    riskLevel: 'low' | 'medium' | 'high';
+    riskProbabilities: { low: number; medium: number; high: number };
+    predictedClassShap: {
+      contributions: Array<{ feature: string; value: number }>;
+    };
+  };
+}
+
 interface PreviousPregnancyHistory {
   gravida: number | null;
   para: number | null;
@@ -76,6 +88,7 @@ interface RiskResult {
   };
   previousPregnancyHistory?: PreviousPregnancyHistory;
   previousPregnancyOutcomeCode?: number;
+  researchModel?: ResearchModelResult;
 }
 
 const symptomsList = [
@@ -104,6 +117,7 @@ export default function RiskAssessment() {
   const { t } = useLanguage();
   const { isAuthenticated, getToken, user } = useAuth();
   const canEnterPreviousHistory = ['clinician', 'data_entry', 'admin', 'superadmin'].includes(user?.role);
+  const canViewResearchModel = ['clinician', 'admin', 'superadmin'].includes(user?.role);
   const [isAssessing, setIsAssessing] = useState(false);
   const [riskResult, setRiskResult] = useState<RiskResult | null>(null);
   const [pastAssessments, setPastAssessments] = useState<RiskResult[]>([]);
@@ -205,14 +219,23 @@ export default function RiskAssessment() {
       return;
     }
     setPreviousPregnancyHistory(prev => {
+      const exclusiveOptions = groupKey === 'deliveryMethods'
+        ? ['No previous delivery', 'Delivery method unknown']
+        : groupKey === 'complications'
+          ? ['No known previous complication']
+          : [];
+      if (exclusiveOptions.includes(option)) {
+        return { ...prev, [groupKey]: [option] };
+      }
       const multiplePregnancySelected = groupKey === 'outcomes'
         && (prev.outcomes.includes('Previous multiple pregnancy') || prev.outcomes.includes('Previous pregnancy with multiple births') || option === 'Previous multiple pregnancy' || option === 'Previous pregnancy with multiple births');
+      const groupValues = prev[groupKey].filter(value => !exclusiveOptions.includes(value));
       return {
         ...prev,
         previousMultiplePregnancy: multiplePregnancySelected ? true : prev.previousMultiplePregnancy,
         unknown: false,
         outcomes: prev.outcomes.filter(value => value !== 'No previous pregnancy' && value !== 'Previous pregnancy outcome unknown'),
-        [groupKey]: prev[groupKey].includes(option) ? prev[groupKey] : [...prev[groupKey], option],
+        [groupKey]: groupValues.includes(option) ? groupValues : [...groupValues, option],
       };
     });
   };
@@ -278,6 +301,7 @@ export default function RiskAssessment() {
           postpartumDay: formData.careStage === 'postpartum' && formData.postpartumDay ? parseInt(formData.postpartumDay) : undefined,
           patientId: selectedPatientId || undefined,
           symptoms: selectedSymptoms.filter(s => s !== 'None'),
+          symptomsStatus: selectedSymptoms.includes('None') ? 'none_reported' : selectedSymptoms.length ? 'reported' : 'not_collected',
           notes: additionalNotes,
           previousPregnancyHistory,
         }),
@@ -511,7 +535,7 @@ export default function RiskAssessment() {
                       </div>;
                     })}
                   </div>
-                  {canEnterPreviousHistory && <div className="mt-6 border-t border-white/10 pt-4">
+                  <div className="mt-6 border-t border-white/10 pt-4">
                     <Label className="text-white/90">Previous Pregnancy History Details</Label>
                     <p className="text-white/60 text-xs mt-1">These counts summarize the history; they are not outcome selections.</p>
                     <div className="grid sm:grid-cols-2 gap-3 mt-3">
@@ -519,7 +543,7 @@ export default function RiskAssessment() {
                         <div key={field} className="space-y-1"><Label className="text-white/80 text-xs">{label}</Label><Input type="number" min="0" value={previousPregnancyHistory[field] ?? ''} onChange={(event) => updateHistoryCount(field, event.target.value)} className="bg-white border-white/20 text-gray-900 placeholder:text-gray-500" /></div>
                       ))}
                     </div>
-                  </div>}
+                  </div>
                 </div>
 
                 {/* Current Symptoms */}
@@ -586,6 +610,16 @@ export default function RiskAssessment() {
                 <Card className={`border-2 ${getRiskColor(riskResult.result.level)}`}>
                   <CardContent className="p-8">
                     {(riskResult.result.urgentSymptoms || []).length > 0 && <div className="mb-6 rounded-lg border-2 border-red-300 bg-red-100 p-4 text-red-900"><p className="font-bold">Seek immediate professional medical care</p><p className="text-sm mt-1">Urgent symptom(s) selected: {riskResult.result.urgentSymptoms?.join(', ')}. This warning applies regardless of the screening score.</p></div>}
+                    {canViewResearchModel && riskResult.researchModel && <div className="mb-6 rounded-lg border border-violet-300 bg-violet-50 p-4">
+                      <p className="font-semibold">Experimental LightGBM / SHAP shadow result</p>
+                      {riskResult.researchModel.status === 'available' && riskResult.researchModel.prediction ? <>
+                        <p className="mt-1 text-sm">Model output: <span className="font-semibold capitalize">{riskResult.researchModel.prediction.riskLevel}</span> · {riskResult.researchModel.prediction.modelVersion}</p>
+                        <p className="mt-2 text-sm">Class probabilities: low {(riskResult.researchModel.prediction.riskProbabilities.low * 100).toFixed(1)}%, medium {(riskResult.researchModel.prediction.riskProbabilities.medium * 100).toFixed(1)}%, high {(riskResult.researchModel.prediction.riskProbabilities.high * 100).toFixed(1)}%.</p>
+                        <p className="mt-2 text-sm font-medium">SHAP contributions (raw class-score scale)</p>
+                        {riskResult.researchModel.prediction.predictedClassShap.contributions.map(item => <p key={item.feature} className="text-sm">{item.feature}: {item.value > 0 ? '+' : ''}{item.value.toFixed(3)}</p>)}
+                      </> : <p className="mt-1 text-sm">{riskResult.researchModel.status === 'disabled' ? 'The research model service is not configured.' : 'The research model service is currently unavailable.'}</p>}
+                      <p className="mt-2 text-xs text-gray-600">Research-only prediction of the supplied dataset label; not clinically validated. It uses six vital signs and excludes previous-pregnancy history (x7) and current symptoms (x8). The active rule-based result above remains authoritative.</p>
+                    </div>}
                     <div className="flex items-center gap-4 mb-6">
                       {getRiskIcon(riskResult.result.level)}
                       <div>

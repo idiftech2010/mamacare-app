@@ -26,10 +26,12 @@ export default function ClinicalDashboard() {
   const { getToken, user } = useAuth();
   const { patientId } = useParams();
   const isDataEntry = user?.role === 'data_entry';
+  const canExportTrainingData = ['clinician', 'data_entry', 'admin', 'superadmin'].includes(user?.role);
   const [tab, setTab] = useState<'overview' | 'patients' | 'records'>('overview');
   const [patients, setPatients] = useState<Patient[]>([]);
   const [records, setRecords] = useState<RecordData[]>([]);
   const [query, setQuery] = useState('');
+  const [isExportingTrainingData, setIsExportingTrainingData] = useState(false);
 
   useEffect(() => {
     const load = async () => {
@@ -81,6 +83,38 @@ export default function ClinicalDashboard() {
     'Risk Level': record.result.level,
     'Risk Score': record.result.score,
   }));
+  const downloadTrainingDataset = async () => {
+    const token = getToken();
+    if (!token) {
+      toast.error('Please sign in again before downloading the dataset');
+      return;
+    }
+
+    setIsExportingTrainingData(true);
+    try {
+      const response = await fetch(`${API_BASE_URL}/clinical/lscdm-dataset.csv`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!response.ok) {
+        throw new Error(`Dataset export failed with HTTP ${response.status}`);
+      }
+
+      const url = URL.createObjectURL(await response.blob());
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `mamacare_lscdm_x1_x8_${new Date().toISOString().slice(0, 10)}.csv`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      toast.success('LSCDM training dataset downloaded');
+    } catch (error) {
+      console.error('Unable to download LSCDM training dataset:', error);
+      toast.error('Unable to download the LSCDM training dataset');
+    } finally {
+      setIsExportingTrainingData(false);
+    }
+  };
 
   if (patientId) {
     const patient = patientMap.get(patientId);
@@ -97,7 +131,24 @@ export default function ClinicalDashboard() {
   return <div className="min-h-screen bg-mamacare-cream py-24"><div className="max-w-7xl mx-auto px-4 space-y-8">
     <div className="flex flex-wrap items-end justify-between gap-4"><div><p className="text-sm uppercase tracking-widest text-mamacare-coral">Clinical workspace</p><h1 className="font-display text-4xl font-bold">{isDataEntry ? 'Data Entry Dashboard' : 'Clinician Dashboard'}</h1><p className="text-gray-600 mt-2">{isDataEntry ? 'Collect, review, and export anonymized assessment datasets.' : 'Review patient histories and assessment risk signals.'}</p></div>{isDataEntry && <Link to="/assessment"><Button className="bg-mamacare-coral hover:bg-mamacare-coral-dark"><ClipboardList className="w-4 h-4 mr-2" />Open assessment form</Button></Link>}</div>
     <div className="grid md:grid-cols-3 gap-4"><Card><CardContent className="p-5"><Users className="w-7 h-7 text-mamacare-coral mb-3" /><p className="text-gray-500">Patients</p><p className="text-3xl font-bold">{patients.length}</p></CardContent></Card><Card><CardContent className="p-5"><Activity className="w-7 h-7 text-blue-600 mb-3" /><p className="text-gray-500">Assessments</p><p className="text-3xl font-bold">{records.length}</p></CardContent></Card><Card><CardContent className="p-5"><Activity className="w-7 h-7 text-red-600 mb-3" /><p className="text-gray-500">High risk alerts</p><p className="text-3xl font-bold">{records.filter(record => record.result.level === 'high').length}</p></CardContent></Card></div>
-    <div className="flex flex-wrap items-center gap-2"><div className="flex flex-wrap gap-2">{(['overview', 'patients', 'records'] as const).map(item => <Button key={item} variant={tab === item ? 'default' : 'outline'} onClick={() => setTab(item)}>{item === 'records' ? 'Patient EMR' : item[0].toUpperCase() + item.slice(1)}</Button>)}</div><div className="ml-auto flex flex-wrap items-center gap-2 rounded-lg border border-gray-200 bg-white p-2"><span className="text-sm font-medium text-gray-600">Download {isDataEntry ? 'my entered records' : 'all records'}:</span><Button variant="outline" size="sm" onClick={() => exportData(exportRows, 'xlsx')}><FileSpreadsheet className="w-4 h-4 mr-2" />XLSX</Button><Button variant="outline" size="sm" onClick={() => exportData(exportRows, 'csv')}><Download className="w-4 h-4 mr-2" />CSV</Button><Button variant="outline" size="sm" onClick={() => downloadStageRiskRows(records, 'xlsx', 'mamacare_stage_risk_summary')}>Stage risk XLSX</Button><Button variant="outline" size="sm" onClick={() => downloadStageRiskRows(records, 'csv', 'mamacare_stage_risk_summary')}>Stage risk CSV</Button></div></div>
+    <div className="flex flex-wrap items-center gap-2">
+      <div className="flex flex-wrap gap-2">
+        {(['overview', 'patients', 'records'] as const).map(item => <Button key={item} variant={tab === item ? 'default' : 'outline'} onClick={() => setTab(item)}>{item === 'records' ? 'Patient EMR' : item[0].toUpperCase() + item.slice(1)}</Button>)}
+      </div>
+      <div className="ml-auto flex flex-wrap items-center gap-2 rounded-lg border border-gray-200 bg-white p-2">
+        <span className="text-sm font-medium text-gray-600">Download {isDataEntry ? 'my entered records' : 'all records'}:</span>
+        <Button variant="outline" size="sm" onClick={() => exportData(exportRows, 'xlsx')}><FileSpreadsheet className="w-4 h-4 mr-2" />XLSX</Button>
+        <Button variant="outline" size="sm" onClick={() => exportData(exportRows, 'csv')}><Download className="w-4 h-4 mr-2" />CSV</Button>
+        <Button variant="outline" size="sm" onClick={() => downloadStageRiskRows(records, 'xlsx', 'mamacare_stage_risk_summary')}>Stage risk XLSX</Button>
+        <Button variant="outline" size="sm" onClick={() => downloadStageRiskRows(records, 'csv', 'mamacare_stage_risk_summary')}>Stage risk CSV</Button>
+        {canExportTrainingData && <>
+          <span className="w-full text-xs text-gray-500">Training export excludes names/contact details. `training_label` is blank for your reviewed class; `app_risk_level` is the current app result.</span>
+          <Button variant="outline" size="sm" disabled={isExportingTrainingData} onClick={downloadTrainingDataset}>
+            <Download className="w-4 h-4 mr-2" />{isExportingTrainingData ? 'Preparing training CSV…' : 'Training CSV (x1–x8)'}
+          </Button>
+        </>}
+      </div>
+    </div>
     {(tab === 'overview' || tab === 'patients') && <Card><CardHeader><CardTitle>Patient directory</CardTitle><div className="relative max-w-md"><Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" /><Input className="pl-9" placeholder="Search patient ID, name, or email" value={query} onChange={event => setQuery(event.target.value)} /></div></CardHeader><CardContent className="space-y-2">{filteredPatients.map(patient => { const patientRecords = records.filter(record => record.userId === patient.id); return <Link key={patient.id} to={`/clinical/patients/${patient.id}`} className="flex flex-wrap items-center justify-between gap-3 p-4 rounded-lg bg-gray-50 hover:bg-blue-50"><div><p className="font-semibold">{patient.name}</p><p className="text-sm text-mamacare-coral">{patient.patientId}</p><p className="text-sm text-gray-500">{patient.email}</p></div><span className="text-sm text-gray-500">{patient.assessmentCount} assessments · {getHighestScreeningLevel(patientRecords).toUpperCase()} highest recorded</span></Link>})}{!filteredPatients.length && <p className="text-gray-500 py-6 text-center">No patients found.</p>}</CardContent></Card>}
     {tab === 'records' && <Card><CardHeader><CardTitle>Patient EMR and assessment history</CardTitle></CardHeader><CardContent className="space-y-3">{records.map(record => { const patient = patientMap.get(record.userId); return <Link key={record.id} to={`/clinical/patients/${record.userId}`} className="block p-4 rounded-lg bg-gray-50 hover:bg-blue-50"><div className="flex justify-between gap-4"><div><p className="font-semibold">{patient?.name || 'Unknown patient'} <span className="text-sm font-normal text-mamacare-coral">{patient?.patientId || record.userId}</span></p><p className="text-sm text-gray-500">{new Date(record.timestamp).toLocaleString()} · {getAssessmentStage(record)}</p></div><span className="text-sm font-semibold">{record.result.level} ({record.result.score})</span></div><p className="text-sm text-gray-600 mt-2">{record.result.factors?.join(', ') || 'No recorded risk factors'}</p></Link>})}</CardContent></Card>}
   </div></div>;

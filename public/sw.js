@@ -1,4 +1,4 @@
-const CACHE_NAME = 'mamacare-v1';
+const CACHE_NAME = 'mamacare-v2';
 const urlsToCache = [
   '/',
   '/index.html',
@@ -38,6 +38,22 @@ self.addEventListener('activate', (event) => {
 });
 
 self.addEventListener('fetch', (event) => {
+  if (event.request.mode === 'navigate') {
+    event.respondWith(
+      fetch(event.request)
+        .then((response) => {
+          if (response.ok && response.type === 'basic') {
+            const responseToCache = response.clone();
+            caches.open(CACHE_NAME)
+              .then((cache) => cache.put('/index.html', responseToCache));
+          }
+          return response;
+        })
+        .catch(() => caches.match('/index.html'))
+    );
+    return;
+  }
+
   event.respondWith(
     caches.match(event.request)
       .then((response) => {
