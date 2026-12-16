@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { 
   Activity, AlertCircle, CheckCircle2, Info, ArrowRight,
   Heart, Thermometer, Droplets, Clock, User, FileText, X,
@@ -49,6 +49,7 @@ interface ResearchModelResult {
     riskLevel: 'low' | 'medium' | 'high';
     riskProbabilities: { low: number; medium: number; high: number };
     predictedClassShap: {
+      baselineRawScore: number;
       contributions: Array<{ feature: string; value: number }>;
     };
   };
@@ -66,6 +67,29 @@ interface PreviousPregnancyHistory {
   complications: string[];
   unknown: boolean;
   previousPregnancyOutcomeCode?: number;
+}
+
+interface AssessmentFormData {
+  age: string;
+  systolicBP: string;
+  diastolicBP: string;
+  bloodSugar: string;
+  bloodSugarUnit: string;
+  bodyTemp: string;
+  heartRate: string;
+  pregnancyWeek: string;
+  careStage: string;
+  postpartumDay: string;
+}
+
+interface AssessmentDraft {
+  version: 1;
+  ownerUserId: string;
+  formData: AssessmentFormData;
+  selectedSymptoms: string[];
+  previousPregnancyHistory: PreviousPregnancyHistory;
+  additionalNotes: string;
+  selectedPatientId: string;
 }
 
 interface RiskResult {
@@ -113,11 +137,95 @@ const historyGroups = [
 
 const initialHistory: PreviousPregnancyHistory = { gravida: null, para: null, liveBirths: null, pregnancyLosses: null, previousCesareanSections: null, previousMultiplePregnancy: null, outcomes: [], deliveryMethods: [], complications: [], unknown: false };
 
+const initialFormData: AssessmentFormData = {
+  age: '',
+  systolicBP: '',
+  diastolicBP: '',
+  bloodSugar: '',
+  bloodSugarUnit: 'mmol/L',
+  bodyTemp: '',
+  heartRate: '',
+  pregnancyWeek: '',
+  careStage: 'antenatal',
+  postpartumDay: '',
+};
+const assessmentDraftKey = 'mamacare-risk-assessment-draft';
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+const isAssessmentFormData = (value: unknown): value is AssessmentFormData =>
+  isRecord(value)
+  && ['age', 'systolicBP', 'diastolicBP', 'bloodSugar', 'bloodSugarUnit', 'bodyTemp', 'heartRate', 'pregnancyWeek', 'careStage', 'postpartumDay']
+    .every((field) => typeof value[field] === 'string');
+
+const isPreviousPregnancyHistory = (value: unknown): value is PreviousPregnancyHistory => {
+  if (!isRecord(value)) return false;
+  const countFields = ['gravida', 'para', 'liveBirths', 'pregnancyLosses', 'previousCesareanSections'];
+  return countFields.every((field) => value[field] === null || typeof value[field] === 'number')
+    && (value.previousMultiplePregnancy === null || typeof value.previousMultiplePregnancy === 'boolean')
+    && Array.isArray(value.outcomes) && value.outcomes.every((item) => typeof item === 'string')
+    && Array.isArray(value.deliveryMethods) && value.deliveryMethods.every((item) => typeof item === 'string')
+    && Array.isArray(value.complications) && value.complications.every((item) => typeof item === 'string')
+    && typeof value.unknown === 'boolean'
+    && (value.previousPregnancyOutcomeCode === undefined || typeof value.previousPregnancyOutcomeCode === 'number');
+};
+
+const isAssessmentDraft = (value: unknown): value is AssessmentDraft =>
+  isRecord(value)
+  && value.version === 1
+  && typeof value.ownerUserId === 'string'
+  && isAssessmentFormData(value.formData)
+  && Array.isArray(value.selectedSymptoms) && value.selectedSymptoms.every((item) => typeof item === 'string')
+  && isPreviousPregnancyHistory(value.previousPregnancyHistory)
+  && typeof value.additionalNotes === 'string'
+  && typeof value.selectedPatientId === 'string';
+
+const loadAssessmentDraft = (): { draft: AssessmentDraft | null; notice: string | null } => {
+  if (typeof window === 'undefined') return { draft: null, notice: null };
+  try {
+    const storedDraft = window.sessionStorage.getItem(assessmentDraftKey);
+    if (!storedDraft) return { draft: null, notice: null };
+    const parsedDraft: unknown = JSON.parse(storedDraft);
+    if (isAssessmentDraft(parsedDraft)) {
+      return {
+        draft: parsedDraft,
+        notice: 'Your entries from the previous attempt were restored in this tab. The assessment has not been run again.',
+      };
+    }
+    window.sessionStorage.removeItem(assessmentDraftKey);
+    return { draft: null, notice: 'A saved draft could not be restored. Please review and re-enter your information.' };
+  } catch (error) {
+    console.error('Unable to restore the assessment draft:', error);
+    return { draft: null, notice: 'Unable to access the saved draft. Please keep this page open while correcting the form.' };
+  }
+};
+
+const researchFeatureLabels: Record<string, string> = {
+  age: 'Age',
+  systolicBP: 'Systolic blood pressure',
+  diastolicBP: 'Diastolic blood pressure',
+  bloodSugarMmolL: 'Blood sugar',
+  bodyTemp: 'Body temperature',
+  heartRate: 'Heart rate',
+};
+
+const describeShapContribution = (feature: string, value: number, riskLevel: string) => {
+  const direction = value > 0 ? 'pushed up' : value < 0 ? 'pushed down' : 'did not shift';
+  const label = researchFeatureLabels[feature] || feature;
+  return `${label} ${direction} the raw score for the ${riskLevel} class (${value > 0 ? '+' : ''}${value.toFixed(3)}).`;
+};
+
 export default function RiskAssessment() {
   const { t } = useLanguage();
-  const { isAuthenticated, getToken, user } = useAuth();
+  const { isAuthenticated, isLoading: isAuthLoading, getToken, user } = useAuth();
   const canEnterPreviousHistory = ['clinician', 'data_entry', 'admin', 'superadmin'].includes(user?.role);
   const canViewResearchModel = ['clinician', 'admin', 'superadmin'].includes(user?.role);
+  const [loadedAssessmentDraft] = useState(loadAssessmentDraft);
+  const [draftNotice, setDraftNotice] = useState<string | null>(loadedAssessmentDraft.draft ? null : loadedAssessmentDraft.notice);
+  const [assessmentError, setAssessmentError] = useState<string | null>(null);
+  const initialDraftProcessed = useRef(false);
+  const activeDraftUserId = useRef<string | null>(null);
   const [isAssessing, setIsAssessing] = useState(false);
   const [riskResult, setRiskResult] = useState<RiskResult | null>(null);
   const [pastAssessments, setPastAssessments] = useState<RiskResult[]>([]);
@@ -126,18 +234,7 @@ export default function RiskAssessment() {
   const [additionalNotes, setAdditionalNotes] = useState('');
   const [patients, setPatients] = useState<Array<{ id: string; patientId: string; name: string }>>([]);
   const [selectedPatientId, setSelectedPatientId] = useState('');
-  const [formData, setFormData] = useState({
-    age: '',
-    systolicBP: '',
-    diastolicBP: '',
-    bloodSugar: '',
-    bloodSugarUnit: 'mmol/L',
-    bodyTemp: '',
-    heartRate: '',
-    pregnancyWeek: '',
-    careStage: 'antenatal',
-    postpartumDay: '',
-  });
+  const [formData, setFormData] = useState<AssessmentFormData>(initialFormData);
 
   // Fetch past assessments on mount
   useEffect(() => {
@@ -145,6 +242,74 @@ export default function RiskAssessment() {
       fetchPastAssessments();
     }
   }, [isAuthenticated]);
+
+  useEffect(() => {
+    if (isAuthLoading) return;
+    if (!isAuthenticated || !user?.id) {
+      initialDraftProcessed.current = true;
+      activeDraftUserId.current = null;
+      try {
+        window.sessionStorage.removeItem(assessmentDraftKey);
+        setDraftNotice(null);
+      } catch (error) {
+        console.error('Unable to discard the signed-out assessment draft:', error);
+        setDraftNotice('A recovery draft could not be cleared. Close this tab before another user uses it.');
+      }
+      setFormData(initialFormData);
+      setSelectedSymptoms([]);
+      setPreviousPregnancyHistory(initialHistory);
+      setAdditionalNotes('');
+      setSelectedPatientId('');
+      setRiskResult(null);
+      return;
+    }
+    if (activeDraftUserId.current && activeDraftUserId.current !== user.id) {
+      activeDraftUserId.current = user.id;
+      try {
+        window.sessionStorage.removeItem(assessmentDraftKey);
+        setDraftNotice('A recovery draft from another signed-in account was discarded.');
+      } catch (error) {
+        console.error("Unable to discard another account's assessment draft:", error);
+        setDraftNotice('A recovery draft could not be cleared. Close this tab before another user uses it.');
+      }
+      setFormData(initialFormData);
+      setSelectedSymptoms([]);
+      setPreviousPregnancyHistory(initialHistory);
+      setAdditionalNotes('');
+      setSelectedPatientId('');
+      setRiskResult(null);
+      return;
+    }
+    if (initialDraftProcessed.current) {
+      activeDraftUserId.current = user.id;
+      return;
+    }
+    initialDraftProcessed.current = true;
+    activeDraftUserId.current = user.id;
+    const draft = loadedAssessmentDraft.draft;
+    if (!draft) return;
+    if (draft.ownerUserId !== user.id) {
+      try {
+        window.sessionStorage.removeItem(assessmentDraftKey);
+        setDraftNotice('A recovery draft from another or signed-out session was discarded.');
+      } catch (error) {
+        console.error('Unable to discard an unrelated assessment draft:', error);
+        setDraftNotice('A recovery draft could not be cleared. Close this tab before another user uses it.');
+      }
+      setFormData(initialFormData);
+      setSelectedSymptoms([]);
+      setPreviousPregnancyHistory(initialHistory);
+      setAdditionalNotes('');
+      setSelectedPatientId('');
+      return;
+    }
+    setFormData(draft.formData);
+    setSelectedSymptoms(draft.selectedSymptoms);
+    setPreviousPregnancyHistory(draft.previousPregnancyHistory);
+    setAdditionalNotes(draft.additionalNotes);
+    setSelectedPatientId(draft.selectedPatientId);
+    setDraftNotice('Your entries from the previous attempt were restored in this tab. The assessment has not been run again.');
+  }, [isAuthLoading, isAuthenticated, user?.id, loadedAssessmentDraft.draft]);
 
   useEffect(() => {
     if (user?.role !== 'data_entry') return;
@@ -174,10 +339,12 @@ export default function RiskAssessment() {
 
   const handleInputChange = (field: string, value: string) => {
     setFormData(prev => ({ ...prev, [field]: value }));
+    setAssessmentError(null);
     if (riskResult) setRiskResult(null);
   };
 
   const toggleSymptom = (symptom: string) => {
+    setAssessmentError(null);
     if (symptom === 'None') {
       setSelectedSymptoms(['None']);
     } else {
@@ -193,6 +360,7 @@ export default function RiskAssessment() {
   };
 
   const updateHistoryCount = (field: keyof Pick<PreviousPregnancyHistory, 'gravida' | 'para' | 'liveBirths' | 'pregnancyLosses' | 'previousCesareanSections'>, value: string) => {
+    setAssessmentError(null);
     const hasPreviousPregnancy = value !== '' && Number(value) > 0;
     setPreviousPregnancyHistory(prev => ({
       ...prev,
@@ -210,6 +378,7 @@ export default function RiskAssessment() {
 
   const addHistoryValue = (groupKey: 'outcomes' | 'deliveryMethods' | 'complications', option: string) => {
     if (!option) return;
+    setAssessmentError(null);
     if (groupKey === 'outcomes' && option === 'No previous pregnancy') {
       setPreviousPregnancyHistory({ ...initialHistory, outcomes: [option] });
       return;
@@ -241,6 +410,7 @@ export default function RiskAssessment() {
   };
 
   const removeHistoryValue = (groupKey: 'outcomes' | 'deliveryMethods' | 'complications', option: string) => {
+    setAssessmentError(null);
     setPreviousPregnancyHistory(prev => ({
       ...prev,
       previousMultiplePregnancy: groupKey === 'outcomes' && ['Previous multiple pregnancy', 'Previous pregnancy with multiple births'].includes(option)
@@ -251,13 +421,54 @@ export default function RiskAssessment() {
     }));
   };
 
+  const saveAssessmentDraft = () => {
+    if (!isAuthenticated || typeof user?.id !== 'string') {
+      setDraftNotice('Sign in to save a temporary recovery draft for this tab.');
+      return;
+    }
+    try {
+      window.sessionStorage.setItem(assessmentDraftKey, JSON.stringify({
+        version: 1,
+        ownerUserId: user.id,
+        formData,
+        selectedSymptoms,
+        previousPregnancyHistory,
+        additionalNotes,
+        selectedPatientId,
+      } satisfies AssessmentDraft));
+      setDraftNotice('Your entries are temporarily saved in this browser tab until it closes or an assessment succeeds.');
+    } catch (error) {
+      console.error('Unable to save the assessment draft:', error);
+      setDraftNotice('The form is still available on this page, but this browser could not save a recovery draft. Keep the page open while correcting it.');
+    }
+  };
+
+  const clearAssessmentDraft = () => {
+    try {
+      window.sessionStorage.removeItem(assessmentDraftKey);
+      setDraftNotice(null);
+    } catch (error) {
+      console.error('Unable to clear the assessment draft:', error);
+      setDraftNotice('Assessment completed, but the temporary browser draft could not be cleared. Close this tab to discard it.');
+    }
+  };
+
+  const reportAssessmentError = (reason: string) => {
+    const message = `Assessment not completed: ${reason}`;
+    setAssessmentError(`${message} Your entries have been kept. Correct the form and try again.`);
+    toast.error(message);
+  };
+
   const assessRisk = async () => {
+    setAssessmentError(null);
+    saveAssessmentDraft();
+
     if (!isAuthenticated) {
-      toast.error('Please login to use the risk assessment');
+      reportAssessmentError('Please sign in to use the risk assessment.');
       return;
     }
     if (user?.role === 'data_entry' && !selectedPatientId) {
-      toast.error('Select a patient before recording an assessment');
+      reportAssessmentError('Select a patient before recording an assessment.');
       return;
     }
 
@@ -265,16 +476,24 @@ export default function RiskAssessment() {
     const requiredFields = ['age', 'systolicBP', 'diastolicBP', 'bloodSugar', 'bodyTemp', 'heartRate'];
     const missingFields = requiredFields.filter(f => !formData[f as keyof typeof formData]);
     if (missingFields.length > 0) {
-      toast.error('Please fill in all fields');
+      const fieldLabels: Record<string, string> = {
+        age: t('age'),
+        systolicBP: t('systolicBP'),
+        diastolicBP: t('diastolicBP'),
+        bloodSugar: t('bloodSugar'),
+        bodyTemp: t('bodyTemp'),
+        heartRate: t('heartRate'),
+      };
+      reportAssessmentError(`Complete all required vital-sign fields: ${missingFields.map(field => fieldLabels[field] || field).join(', ')}.`);
       return;
     }
     const temperature = parseFloat(formData.bodyTemp);
-    if (temperature > 43 || temperature < 34) {
-      toast.error('Invalid data: Out of physiological range');
+    if (!Number.isFinite(temperature) || temperature > 43 || temperature < 34) {
+      reportAssessmentError('Body temperature must be between 34°C and 43°C.');
       return;
     }
     if (previousPregnancyHistory.gravida !== null && previousPregnancyHistory.para !== null && previousPregnancyHistory.para > previousPregnancyHistory.gravida) {
-      toast.error('Para cannot exceed Gravida');
+      reportAssessmentError('Para cannot exceed Gravida.');
       return;
     }
 
@@ -308,18 +527,32 @@ export default function RiskAssessment() {
       });
 
       if (response.ok) {
-        const result = await response.json();
+        let result: RiskResult;
+        try {
+          result = await response.json();
+        } catch (error) {
+          console.error('Unable to read successful assessment response:', error);
+          reportAssessmentError('The server response could not be read. Check assessment history before retrying, because the assessment may already have been saved.');
+          return;
+        }
         setRiskResult(result);
+        clearAssessmentDraft();
         toast.success('Assessment completed successfully!');
         // Refresh past assessments
         fetchPastAssessments();
       } else {
-        const error = await response.json();
-        toast.error(error.error || 'Assessment failed');
+        let reason = `The server returned an error (HTTP ${response.status}).`;
+        try {
+          const errorBody: unknown = await response.json();
+          if (isRecord(errorBody) && typeof errorBody.error === 'string') reason = errorBody.error;
+        } catch (error) {
+          console.error('Unable to read assessment error response:', error);
+        }
+        reportAssessmentError(reason);
       }
     } catch (error) {
-      toast.error('Network error. Please ensure the backend server is running.');
       console.error('Assessment error:', error);
+      reportAssessmentError('The assessment service could not be reached. Check the connection and try again.');
     } finally {
       setIsAssessing(false);
     }
@@ -358,6 +591,7 @@ export default function RiskAssessment() {
   };
 
   const latestAssessment = riskResult || pastAssessments[0] || null;
+  const researchPrediction = riskResult?.researchModel?.prediction;
   const latestHealthScore = latestAssessment ? getHealthScore(latestAssessment.result.score) : null;
   const isPostpartumCare = latestAssessment?.careStage === 'postpartum';
   const pregnancyWeekValue = isPostpartumCare ? undefined : latestAssessment?.pregnancyWeek;
@@ -406,7 +640,7 @@ export default function RiskAssessment() {
                 {user?.role === 'data_entry' && (
                   <div className="mb-6 space-y-2">
                     <Label className="text-white">Patient</Label>
-                    <select value={selectedPatientId} onChange={(event) => setSelectedPatientId(event.target.value)} className="w-full rounded-md border border-white/20 bg-white px-3 py-2 text-gray-900" required>
+                    <select value={selectedPatientId} onChange={(event) => { setSelectedPatientId(event.target.value); setAssessmentError(null); }} className="w-full rounded-md border border-white/20 bg-white px-3 py-2 text-gray-900" required>
                       <option value="" className="text-black">Select a registered patient</option>
                       {patients.map(patient => <option key={patient.id} value={patient.id} className="text-black">{patient.patientId} - {patient.name}</option>)}
                     </select>
@@ -577,7 +811,7 @@ export default function RiskAssessment() {
                   </Label>
                   <textarea
                     value={additionalNotes}
-                    onChange={(e) => setAdditionalNotes(e.target.value)}
+                    onChange={(e) => { setAdditionalNotes(e.target.value); setAssessmentError(null); }}
                     placeholder="Add any additional information about your condition..."
                     className="w-full px-4 py-3 bg-white border border-white/20 rounded-lg text-gray-900 placeholder:text-gray-500 resize-none"
                     rows={3}
@@ -601,6 +835,8 @@ export default function RiskAssessment() {
                     </span>
                   )}
                 </Button>
+                {draftNotice && <p role="status" className="mt-3 rounded-lg bg-white/10 p-3 text-sm text-white/80">{draftNotice}</p>}
+                {assessmentError && <div role="alert" className="mt-3 rounded-lg border border-red-300 bg-red-50 p-3 text-sm text-red-900">{assessmentError}</div>}
               </CardContent>
             </Card>
 
@@ -612,13 +848,20 @@ export default function RiskAssessment() {
                     {(riskResult.result.urgentSymptoms || []).length > 0 && <div className="mb-6 rounded-lg border-2 border-red-300 bg-red-100 p-4 text-red-900"><p className="font-bold">Seek immediate professional medical care</p><p className="text-sm mt-1">Urgent symptom(s) selected: {riskResult.result.urgentSymptoms?.join(', ')}. This warning applies regardless of the screening score.</p></div>}
                     {canViewResearchModel && riskResult.researchModel && <div className="mb-6 rounded-lg border border-violet-300 bg-violet-50 p-4">
                       <p className="font-semibold">Experimental LightGBM / SHAP shadow result</p>
-                      {riskResult.researchModel.status === 'available' && riskResult.researchModel.prediction ? <>
-                        <p className="mt-1 text-sm">Model output: <span className="font-semibold capitalize">{riskResult.researchModel.prediction.riskLevel}</span> · {riskResult.researchModel.prediction.modelVersion}</p>
-                        <p className="mt-2 text-sm">Class probabilities: low {(riskResult.researchModel.prediction.riskProbabilities.low * 100).toFixed(1)}%, medium {(riskResult.researchModel.prediction.riskProbabilities.medium * 100).toFixed(1)}%, high {(riskResult.researchModel.prediction.riskProbabilities.high * 100).toFixed(1)}%.</p>
-                        <p className="mt-2 text-sm font-medium">SHAP contributions (raw class-score scale)</p>
-                        {riskResult.researchModel.prediction.predictedClassShap.contributions.map(item => <p key={item.feature} className="text-sm">{item.feature}: {item.value > 0 ? '+' : ''}{item.value.toFixed(3)}</p>)}
+                      {riskResult.researchModel.status === 'available' && researchPrediction ? <>
+                        <p className="mt-1 text-sm">Model output: <span className="font-semibold capitalize">{researchPrediction.riskLevel}</span> · {researchPrediction.modelVersion}</p>
+                        <p className="mt-2 text-sm">Class probabilities: low {(researchPrediction.riskProbabilities.low * 100).toFixed(1)}%, medium {(researchPrediction.riskProbabilities.medium * 100).toFixed(1)}%, high {(researchPrediction.riskProbabilities.high * 100).toFixed(1)}%.</p>
+                        <p className="mt-1 text-xs text-gray-600">These probabilities refer to the dataset&apos;s assigned labels; they are not clinical risk probabilities.</p>
+                        <p className="mt-3 text-sm font-medium">Local explanation of the predicted class</p>
+                        <p className="mt-1 text-xs text-gray-600">
+                          SHAP explains the model&apos;s raw score for this class. Its baseline is {researchPrediction.predictedClassShap.baselineRawScore.toFixed(3)}; positive values push this class&apos;s score up and negative values push it down. These are not percentages, rule points, or causal effects.
+                        </p>
+                        <div className="mt-2 space-y-1">
+                          {researchPrediction.predictedClassShap.contributions.map(item => <p key={item.feature} className="text-sm">{describeShapContribution(item.feature, item.value, researchPrediction.riskLevel)}</p>)}
+                        </div>
                       </> : <p className="mt-1 text-sm">{riskResult.researchModel.status === 'disabled' ? 'The research model service is not configured.' : 'The research model service is currently unavailable.'}</p>}
-                      <p className="mt-2 text-xs text-gray-600">Research-only prediction of the supplied dataset label; not clinically validated. It uses six vital signs and excludes previous-pregnancy history (x7) and current symptoms (x8). The active rule-based result above remains authoritative.</p>
+                      <p className="mt-2 text-xs text-gray-600">Research-only prediction of the supplied dataset label; not clinically validated. It uses six vital signs (x1-x6) and excludes previous-pregnancy history (x7) and current symptoms (x8). The active rule-based result above remains authoritative.</p>
+                      <p className="mt-1 text-xs text-gray-600">This explanation is assembled from the existing result in the app; no Gemini or other language-model request is made.</p>
                     </div>}
                     <div className="flex items-center gap-4 mb-6">
                       {getRiskIcon(riskResult.result.level)}
@@ -639,6 +882,7 @@ export default function RiskAssessment() {
                         <p className="text-sm opacity-70 mb-2">{t('confidenceScore')}</p>
                         <Progress value={riskResult.result.confidence} className="h-3" />
                         <p className="text-right text-sm mt-1">{riskResult.result.confidence.toFixed(1)}%</p>
+                        <p className="text-xs text-gray-500">A rule-engine display metric, not a calibrated probability or clinical certainty.</p>
                       </div>
 
                       <div>
@@ -661,13 +905,18 @@ export default function RiskAssessment() {
 
                       <div className="rounded-lg border border-slate-200 p-4">
                         <p className="text-sm font-semibold mb-3">Factors Contributing to This Assessment</p>
+                        <p className="mb-3 text-xs text-gray-600">The active screening rules add the points shown below. Pregnancy-stage points may also be included when its configured week rule applies. These are screening signals, not probabilities or proof of cause. This explanation uses the existing assessment response; no external AI service is called.</p>
                         <p className="text-xs font-semibold uppercase text-gray-500">Current vital signs</p>
-                        {(riskResult.result.vitalContributions || []).filter(item => item.contribution > 0).map(item => <p key={item.feature} className="text-sm mt-1">{item.label}: +{item.contribution}</p>)}
+                        {(riskResult.result.vitalContributions || []).filter(item => item.contribution > 0).map(item => <p key={item.feature} className="text-sm mt-1">{item.label}: +{item.contribution} points — {item.reason}</p>)}
                         <p className="text-xs font-semibold uppercase text-gray-500 mt-3">Previous pregnancy history</p>
-                        {(riskResult.result.historyContributions || []).map(item => <p key={item.feature} className="text-sm mt-1">{item.label}: +{item.contribution}</p>)}
+                        {(riskResult.result.historyContributions || []).map(item => <p key={item.feature} className="text-sm mt-1">{item.label}: +{item.contribution} points — {item.reason}</p>)}
                         <p className="text-xs font-semibold uppercase text-gray-500 mt-3">Current symptoms</p>
-                        {(riskResult.result.symptomContributions || []).filter(item => item.contribution > 0).map(item => <p key={item.symptom} className="text-sm mt-1">{item.symptom}: +{item.contribution}</p>)}
-                        <p className="text-xs text-gray-500 mt-3">These are screening contributions from the active rule engine, not medical certainty or causal proof.</p>
+                        {(riskResult.result.symptomContributions || []).filter(item => item.contribution > 0).map(item => <p key={item.symptom} className="text-sm mt-1">{item.symptom}: +{item.contribution} points — {item.reason}</p>)}
+                        <p className="text-xs font-semibold uppercase text-gray-500 mt-3">How the screening level is assigned</p>
+                        {(riskResult.result.urgentSymptoms || []).length > 0
+                          ? <p className="text-sm mt-1">An urgent symptom triggers the high screening level regardless of the score.</p>
+                          : <p className="text-sm mt-1">Score {riskResult.result.score}: high at 60 or more, medium at 30–59, and low below 30.</p>}
+                        <p className="text-xs text-gray-500 mt-3">The rule-based screening can use recorded vital signs, history and symptoms. The research model and its SHAP values use only x1-x6; x7 and x8 are excluded from that model.</p>
                       </div>
 
                       <div className="rounded-lg border border-red-200 bg-red-50/50 p-4">
