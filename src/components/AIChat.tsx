@@ -30,11 +30,15 @@ export default function AIChat() {
         const data = await response.json();
         setMessages(prev => [...prev, { role: 'model', text: data.response }]);
       } else {
-        setMessages(prev => [...prev, { role: 'model', text: 'I apologize, but I cannot process your request at this time. Please try again.' }]);
+        const data = await response.json().catch(() => null) as { response?: string } | null;
+        setMessages(prev => [...prev, {
+          role: 'model',
+          text: data?.response || 'MamaCare AI is temporarily unavailable. Please try again shortly.',
+        }]);
       }
     } catch (error) {
       console.error("AI Error:", error);
-      setMessages(prev => [...prev, { role: 'model', text: 'I apologize, but I cannot process your request at this time. Please try again.' }]);
+      setMessages(prev => [...prev, { role: 'model', text: 'MamaCare AI is temporarily unavailable. Please try again shortly.' }]);
     } finally { 
       setIsLoading(false); 
     }

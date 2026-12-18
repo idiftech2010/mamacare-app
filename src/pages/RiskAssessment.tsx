@@ -24,6 +24,7 @@ interface RiskResultData {
   factors: string[];
   recommendations: string[];
   vitalContributions?: Array<{ feature: string; label: string; contribution: number; reason: string; value: number; unit: string }>;
+  measurementFlags?: Array<{ feature: string; label: string; value: number; unit: string; reason: string; status: string }>;
   symptomContributions?: Array<{ symptom: string; contribution: number; reason: string }>;
   correlations?: Array<{ symptom: string; vital: string; vitalLabel: string; vitalValue: number; vitalUnit: string; relationship: string; strength: string }>;
   historyCorrelations?: Array<{ history: string; historyLabel: string; vital: string; vitalLabel: string; vitalValue: number; vitalUnit: string; relationship: string; strength: string }>;
@@ -46,8 +47,11 @@ interface ResearchModelResult {
   status: 'disabled' | 'unavailable' | 'available';
   prediction?: {
     modelVersion: string;
+    inputScope?: 'x1-x6' | 'x1-x8';
     riskLevel: 'low' | 'medium' | 'high';
     riskProbabilities: { low: number; medium: number; high: number };
+    trainingRangeAssessment?: 'available' | 'unavailable';
+    trainingRangeFlags?: Array<{ feature: string; value: number; trainingMinimum: number; trainingMaximum: number }>;
     predictedClassShap: {
       baselineRawScore: number;
       contributions: Array<{ feature: string; value: number }>;
@@ -208,12 +212,23 @@ const researchFeatureLabels: Record<string, string> = {
   bloodSugarMmolL: 'Blood sugar',
   bodyTemp: 'Body temperature',
   heartRate: 'Heart rate',
+  x1_age_years: 'Age',
+  x2_systolic_bp_mmhg: 'Systolic blood pressure',
+  x3_diastolic_bp_mmhg: 'Diastolic blood pressure',
+  x4_blood_sugar_mmol_l: 'Blood sugar',
+  x5_body_temp_c: 'Body temperature',
+  x6_heart_rate_bpm: 'Heart rate',
 };
 
-const describeShapContribution = (feature: string, value: number, riskLevel: string) => {
-  const direction = value > 0 ? 'pushed up' : value < 0 ? 'pushed down' : 'did not shift';
-  const label = researchFeatureLabels[feature] || feature;
-  return `${label} ${direction} the raw score for the ${riskLevel} class (${value > 0 ? '+' : ''}${value.toFixed(3)}).`;
+const getReadableResearchFeatureLabel = (feature: string) => {
+  if (researchFeatureLabels[feature]) return researchFeatureLabels[feature];
+  return feature
+    .replace(/^x[1-8]_/, '')
+    .replace(/^history_status_code$/, 'Previous-pregnancy history status')
+    .replace(/^symptoms_status_code$/, 'Current-symptoms status')
+    .replace(/^(outcomes|delivery_methods|complications|symptom)_/, '$1: ')
+    .replaceAll('_', ' ')
+    .replace(/\b\w/g, (character) => character.toUpperCase());
 };
 
 export default function RiskAssessment() {
@@ -228,6 +243,10 @@ export default function RiskAssessment() {
   const activeDraftUserId = useRef<string | null>(null);
   const [isAssessing, setIsAssessing] = useState(false);
   const [riskResult, setRiskResult] = useState<RiskResult | null>(null);
+  const [showFullShapAudit, setShowFullShapAudit] = useState(false);
+  const [assessmentSummary, setAssessmentSummary] = useState('');
+  const [assessmentSummaryLoading, setAssessmentSummaryLoading] = useState(false);
+  const [assessmentSummaryError, setAssessmentSummaryError] = useState('');
   const [pastAssessments, setPastAssessments] = useState<RiskResult[]>([]);
   const [selectedSymptoms, setSelectedSymptoms] = useState<string[]>([]);
   const [previousPregnancyHistory, setPreviousPregnancyHistory] = useState<PreviousPregnancyHistory>(initialHistory);
@@ -487,11 +506,6 @@ export default function RiskAssessment() {
       reportAssessmentError(`Complete all required vital-sign fields: ${missingFields.map(field => fieldLabels[field] || field).join(', ')}.`);
       return;
     }
-    const temperature = parseFloat(formData.bodyTemp);
-    if (!Number.isFinite(temperature) || temperature > 43 || temperature < 34) {
-      reportAssessmentError('Body temperature must be between 34°C and 43°C.');
-      return;
-    }
     if (previousPregnancyHistory.gravida !== null && previousPregnancyHistory.para !== null && previousPregnancyHistory.para > previousPregnancyHistory.gravida) {
       reportAssessmentError('Para cannot exceed Gravida.');
       return;
@@ -590,8 +604,83 @@ export default function RiskAssessment() {
     return Math.max(0, Math.min(100, Math.round(score)));
   };
 
+  const summarizeAssessment = async () => {
+    const token = getToken();
+    if (!token) {
+      setAssessmentSummaryError('Please sign in again before generating a summary.');
+      return;
+    }
+    if (!riskResult) return;
+
+    setAssessmentSummaryLoading(true);
+    setAssessmentSummaryError('');
+    setAssessmentSummary('');
+
+    const researchModel = riskResult.researchModel?.status === 'available' && researchPrediction
+      ? {
+          modelVersion: researchPrediction.modelVersion,
+          predictedLevel: researchPrediction.riskLevel,
+          classProbabilities: researchPrediction.riskProbabilities,
+          topShapFactors: significantShapContributions.slice(0, 6).map(item => ({
+            feature: getReadableResearchFeatureLabel(item.feature),
+            value: item.value,
+          })),
+          trainingRangeFlags: researchPrediction.trainingRangeFlags || [],
+        }
+      : undefined;
+
+    const payload = {
+      level: riskResult.result.level,
+      score: riskResult.result.score,
+      careStage: riskResult.careStage,
+      weekPregnant: riskResult.pregnancyWeek,
+      postpartumDay: riskResult.postpartumDay,
+      vitalValues: riskResult.vitals ? {
+        age: riskResult.vitals.age,
+        systolicBP: riskResult.vitals.systolicBP,
+        diastolicBP: riskResult.vitals.diastolicBP,
+        bloodSugar: riskResult.vitals.bloodSugar,
+        bodyTemp: riskResult.vitals.bodyTemp,
+        heartRate: riskResult.vitals.heartRate,
+      } : undefined,
+      measurementFlags: riskResult.result.measurementFlags,
+      keyFactors: riskResult.result.factors,
+      symptomContributions: riskResult.result.symptomContributions,
+      historyContributions: riskResult.result.historyContributions,
+      recommendations: riskResult.result.recommendations,
+      researchModel,
+    };
+
+    try {
+      const response = await fetch(`${API_BASE_URL}/risk-assessment/summarize`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify(payload),
+      });
+      const data = await response.json() as { summary?: string; error?: string };
+      if (!response.ok) throw new Error(data.error || 'Unable to generate the plain-language summary.');
+      setAssessmentSummary(data.summary || '');
+    } catch (error) {
+      setAssessmentSummaryError(error instanceof Error ? error.message : 'Unable to generate the plain-language summary.');
+    } finally {
+      setAssessmentSummaryLoading(false);
+    }
+  };
+
   const latestAssessment = riskResult || pastAssessments[0] || null;
   const researchPrediction = riskResult?.researchModel?.prediction;
+  const shapContributions = researchPrediction?.predictedClassShap.contributions ?? [];
+  const significantShapContributions = [...shapContributions]
+    .filter(item => Math.abs(item.value) >= 0.05)
+    .sort((first, second) => Math.abs(second.value) - Math.abs(first.value));
+  const topShapContributions = significantShapContributions.slice(0, 6);
+  const remainingShapContributions = significantShapContributions.slice(6);
+  const pushedUpShapContributions = topShapContributions.filter(item => item.value > 0);
+  const pushedDownShapContributions = topShapContributions.filter(item => item.value < 0);
+  const noEffectShapCount = shapContributions.filter(item => Math.abs(item.value) < 0.05).length;
   const latestHealthScore = latestAssessment ? getHealthScore(latestAssessment.result.score) : null;
   const isPostpartumCare = latestAssessment?.careStage === 'postpartum';
   const pregnancyWeekValue = isPostpartumCare ? undefined : latestAssessment?.pregnancyWeek;
@@ -846,21 +935,131 @@ export default function RiskAssessment() {
                 <Card className={`border-2 ${getRiskColor(riskResult.result.level)}`}>
                   <CardContent className="p-8">
                     {(riskResult.result.urgentSymptoms || []).length > 0 && <div className="mb-6 rounded-lg border-2 border-red-300 bg-red-100 p-4 text-red-900"><p className="font-bold">Seek immediate professional medical care</p><p className="text-sm mt-1">Urgent symptom(s) selected: {riskResult.result.urgentSymptoms?.join(', ')}. This warning applies regardless of the screening score.</p></div>}
+                    <div className="mb-6">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        className="w-full border-violet-300 text-violet-800 hover:bg-violet-50"
+                        onClick={summarizeAssessment}
+                        disabled={assessmentSummaryLoading}
+                      >
+                        {assessmentSummaryLoading ? (
+                          <span className="flex items-center gap-2">
+                            <span className="h-4 w-4 animate-spin rounded-full border-2 border-violet-200 border-t-violet-700" />
+                            Generating summary…
+                          </span>
+                        ) : assessmentSummary
+                          ? 'Regenerate Summary'
+                          : 'Summarize This Assessment'}
+                      </Button>
+                      {assessmentSummaryError && (
+                        <div role="alert" className="mt-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
+                          {assessmentSummaryError}
+                        </div>
+                      )}
+                      {assessmentSummary && (
+                        <div className="relative mt-3 rounded-lg border border-violet-200 bg-violet-50/60 p-4">
+                          <button
+                            type="button"
+                            aria-label="Close plain-language summary"
+                            className="absolute right-2 top-2 rounded p-1 text-violet-700 hover:bg-violet-100"
+                            onClick={() => setAssessmentSummary('')}
+                          >
+                            <X className="h-4 w-4" />
+                          </button>
+                          <p className="pr-8 text-sm font-semibold text-violet-900">Plain-Language Summary</p>
+                          <div className="mt-2 whitespace-pre-line text-sm text-gray-800">{assessmentSummary}</div>
+                          <p className="mt-3 text-xs text-gray-600">Generated summary — not a medical diagnosis. The rule-based result above remains authoritative.</p>
+                        </div>
+                      )}
+                    </div>
                     {canViewResearchModel && riskResult.researchModel && <div className="mb-6 rounded-lg border border-violet-300 bg-violet-50 p-4">
                       <p className="font-semibold">Experimental LightGBM / SHAP shadow result</p>
                       {riskResult.researchModel.status === 'available' && researchPrediction ? <>
-                        <p className="mt-1 text-sm">Model output: <span className="font-semibold capitalize">{researchPrediction.riskLevel}</span> · {researchPrediction.modelVersion}</p>
-                        <p className="mt-2 text-sm">Class probabilities: low {(researchPrediction.riskProbabilities.low * 100).toFixed(1)}%, medium {(researchPrediction.riskProbabilities.medium * 100).toFixed(1)}%, high {(researchPrediction.riskProbabilities.high * 100).toFixed(1)}%.</p>
-                        <p className="mt-1 text-xs text-gray-600">These probabilities refer to the dataset&apos;s assigned labels; they are not clinical risk probabilities.</p>
-                        <p className="mt-3 text-sm font-medium">Local explanation of the predicted class</p>
-                        <p className="mt-1 text-xs text-gray-600">
-                          SHAP explains the model&apos;s raw score for this class. Its baseline is {researchPrediction.predictedClassShap.baselineRawScore.toFixed(3)}; positive values push this class&apos;s score up and negative values push it down. These are not percentages, rule points, or causal effects.
-                        </p>
-                        <div className="mt-2 space-y-1">
-                          {researchPrediction.predictedClassShap.contributions.map(item => <p key={item.feature} className="text-sm">{describeShapContribution(item.feature, item.value, researchPrediction.riskLevel)}</p>)}
+                        <div className="mt-2 rounded-lg border border-violet-200 bg-white/70 p-3">
+                          <p className="text-sm">Predicted class: <span className="font-semibold capitalize">{researchPrediction.riskLevel}</span></p>
+                          <p className="mt-1 text-xs text-gray-600">{researchPrediction.modelVersion}</p>
+                          <p className="mt-2 text-sm">
+                            low {(researchPrediction.riskProbabilities.low * 100).toFixed(1)}% · medium {(researchPrediction.riskProbabilities.medium * 100).toFixed(1)}% · high {(researchPrediction.riskProbabilities.high * 100).toFixed(1)}%
+                          </p>
+                          <p className="mt-1 text-xs text-gray-600">Research-only dataset-label output, not a clinical risk probability or diagnosis; the active rule-based result remains authoritative.</p>
                         </div>
+                        {researchPrediction.trainingRangeAssessment === 'unavailable'
+                          ? <p className="mt-2 text-xs text-amber-800">This model artifact has no recorded training-data ranges, so out-of-training-range inputs cannot be identified.</p>
+                          : (researchPrediction.trainingRangeFlags || []).length > 0
+                            ? <p className="mt-2 text-xs text-amber-800">Outside observed training ranges (not clinical reference ranges): {researchPrediction.trainingRangeFlags?.map(item => `${item.feature}=${item.value} [${item.trainingMinimum}–${item.trainingMaximum}]`).join('; ')}. Model output may extrapolate.</p>
+                            : null}
+                        <div className="mt-3">
+                          <p className="text-sm font-medium">Top key drivers</p>
+                          {topShapContributions.length > 0 ? (
+                            <div className="mt-2 grid gap-3 md:grid-cols-2">
+                              <div className="rounded-lg border border-emerald-200 bg-emerald-50/60 p-3">
+                                <p className="text-xs font-semibold uppercase tracking-wide text-emerald-800">Pushed score up (+)</p>
+                                <div className="mt-2 space-y-1">
+                                  {pushedUpShapContributions.length > 0
+                                    ? pushedUpShapContributions.map(item => (
+                                        <p key={item.feature} className="flex justify-between gap-3 text-sm">
+                                          <span>{getReadableResearchFeatureLabel(item.feature)}</span>
+                                          <span className="shrink-0 font-medium text-emerald-800">+{item.value.toFixed(3)}</span>
+                                        </p>
+                                      ))
+                                    : <p className="text-xs text-gray-500">No significant upward drivers</p>}
+                                </div>
+                              </div>
+                              <div className="rounded-lg border border-slate-200 bg-white/60 p-3">
+                                <p className="text-xs font-semibold uppercase tracking-wide text-slate-700">Pushed score down (−)</p>
+                                <div className="mt-2 space-y-1">
+                                  {pushedDownShapContributions.length > 0
+                                    ? pushedDownShapContributions.map(item => (
+                                        <p key={item.feature} className="flex justify-between gap-3 text-sm">
+                                          <span>{getReadableResearchFeatureLabel(item.feature)}</span>
+                                          <span className="shrink-0 font-medium text-slate-700">{item.value.toFixed(3)}</span>
+                                        </p>
+                                      ))
+                                    : <p className="text-xs text-gray-500">No significant downward drivers</p>}
+                                </div>
+                              </div>
+                            </div>
+                          ) : (
+                            <p className="mt-2 text-xs text-gray-600">No factors crossed the 0.050 significance threshold.</p>
+                          )}
+                          <p className="mt-2 text-xs text-gray-500">SHAP baseline raw score: {researchPrediction.predictedClassShap.baselineRawScore.toFixed(3)}</p>
+                        </div>
+                        <button
+                          type="button"
+                          className="mt-3 w-full rounded-md border border-violet-200 bg-white/70 px-3 py-2 text-left text-sm font-medium text-violet-800 hover:bg-white"
+                          aria-expanded={showFullShapAudit}
+                          onClick={() => setShowFullShapAudit(current => !current)}
+                        >
+                          {showFullShapAudit
+                            ? 'Hide full SHAP factor audit'
+                            : `View all ${shapContributions.length} SHAP factors (${noEffectShapCount} had no effect)`}
+                        </button>
+                        {showFullShapAudit && (
+                          <div className="mt-2 rounded-lg border border-violet-200 bg-white/60 p-3">
+                            {remainingShapContributions.length > 0 ? (
+                              <div className="space-y-1">
+                                {remainingShapContributions.map(item => (
+                                  <p key={item.feature} className="flex justify-between gap-3 text-sm">
+                                    <span>{getReadableResearchFeatureLabel(item.feature)}</span>
+                                    <span className={`shrink-0 font-medium ${item.value > 0 ? 'text-emerald-800' : 'text-slate-700'}`}>
+                                      {item.value > 0 ? '+' : ''}{item.value.toFixed(3)}
+                                    </span>
+                                  </p>
+                                ))}
+                              </div>
+                            ) : (
+                              <p className="text-xs text-gray-600">No additional significant factors.</p>
+                            )}
+                            {noEffectShapCount > 0 && (
+                              <p className="mt-3 border-t border-violet-100 pt-2 text-xs text-gray-500">
+                                {noEffectShapCount} features did not shift the score (0.000)
+                              </p>
+                            )}
+                          </div>
+                        )}
                       </> : <p className="mt-1 text-sm">{riskResult.researchModel.status === 'disabled' ? 'The research model service is not configured.' : 'The research model service is currently unavailable.'}</p>}
-                      <p className="mt-2 text-xs text-gray-600">Research-only prediction of the supplied dataset label; not clinically validated. It uses six vital signs (x1-x6) and excludes previous-pregnancy history (x7) and current symptoms (x8). The active rule-based result above remains authoritative.</p>
+                      <p className="mt-2 text-xs text-gray-600">Research-only prediction of the supplied dataset label; not clinically validated. {researchPrediction?.inputScope === 'x1-x8' ? 'This candidate uses x1-x6 vital signs, x7 previous-pregnancy history, and x8 current symptoms.' : 'The currently active research model uses x1-x6 vital signs; x7 previous-pregnancy history and x8 current symptoms are not included in that model.'} The active rule-based result above remains authoritative.</p>
                       <p className="mt-1 text-xs text-gray-600">This explanation is assembled from the existing result in the app; no Gemini or other language-model request is made.</p>
                     </div>}
                     <div className="flex items-center gap-4 mb-6">
@@ -908,6 +1107,11 @@ export default function RiskAssessment() {
                         <p className="mb-3 text-xs text-gray-600">The active screening rules add the points shown below. Pregnancy-stage points may also be included when its configured week rule applies. These are screening signals, not probabilities or proof of cause. This explanation uses the existing assessment response; no external AI service is called.</p>
                         <p className="text-xs font-semibold uppercase text-gray-500">Current vital signs</p>
                         {(riskResult.result.vitalContributions || []).filter(item => item.contribution > 0).map(item => <p key={item.feature} className="text-sm mt-1">{item.label}: +{item.contribution} points — {item.reason}</p>)}
+                        {(riskResult.result.measurementFlags || []).length > 0 && <div className="mt-3 rounded bg-amber-50 p-3">
+                          <p className="text-xs font-semibold uppercase text-amber-900">Measurements outside configured screening thresholds</p>
+                          {riskResult.result.measurementFlags?.map(item => <p key={item.feature} className="text-sm text-amber-900">{item.label}: {item.value} {item.unit} — {item.reason}</p>)}
+                          <p className="mt-1 text-xs text-amber-800">These are screening flags, not diagnoses or universal normal ranges; interpret with measurement timing and clinical context.</p>
+                        </div>}
                         <p className="text-xs font-semibold uppercase text-gray-500 mt-3">Previous pregnancy history</p>
                         {(riskResult.result.historyContributions || []).map(item => <p key={item.feature} className="text-sm mt-1">{item.label}: +{item.contribution} points — {item.reason}</p>)}
                         <p className="text-xs font-semibold uppercase text-gray-500 mt-3">Current symptoms</p>
@@ -916,7 +1120,7 @@ export default function RiskAssessment() {
                         {(riskResult.result.urgentSymptoms || []).length > 0
                           ? <p className="text-sm mt-1">An urgent symptom triggers the high screening level regardless of the score.</p>
                           : <p className="text-sm mt-1">Score {riskResult.result.score}: high at 60 or more, medium at 30–59, and low below 30.</p>}
-                        <p className="text-xs text-gray-500 mt-3">The rule-based screening can use recorded vital signs, history and symptoms. The research model and its SHAP values use only x1-x6; x7 and x8 are excluded from that model.</p>
+                        <p className="text-xs text-gray-500 mt-3">The rule-based screening can use recorded vital signs, history and symptoms. {researchPrediction?.inputScope === 'x1-x8' ? 'The active research candidate also uses x7 previous-pregnancy history and x8 current symptoms.' : 'The active research model uses only x1-x6; x7 and x8 are excluded.'}</p>
                       </div>
 
                       <div className="rounded-lg border border-red-200 bg-red-50/50 p-4">

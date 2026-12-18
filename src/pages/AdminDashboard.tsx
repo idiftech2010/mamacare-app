@@ -96,12 +96,35 @@ interface RecordData {
     factors?: string[];
     recommendations?: string[];
     vitalContributions?: Array<{ feature: string; label: string; contribution: number; reason: string; value: number; unit: string }>;
+    measurementFlags?: Array<{ feature: string; label: string; value: number; unit: string; reason: string; status: string }>;
     correlations?: Array<{ symptom: string; vital: string; vitalLabel: string; vitalValue: number; vitalUnit: string; relationship: string; strength: string }>;
     deltaRisk?: number | null;
     alertStatus?: string;
     riskCategories?: Array<{ name: string; status: string; evidence: string[]; note?: string }>;
   };
   riskState?: number;
+}
+
+type TrainingLabel = '' | 'low' | 'medium' | 'high';
+
+interface TrainingDatasetRow {
+  schema_version: string;
+  patient_key: string;
+  assessment_id: string;
+  observation_timestamp_utc: string;
+  x1_age_years: number | '';
+  x2_systolic_bp_mmhg: number | '';
+  x3_diastolic_bp_mmhg: number | '';
+  x4_blood_sugar_mmol_l: number | '';
+  x5_body_temp_c: number | '';
+  x6_heart_rate_bpm: number | '';
+  x7_history_status: string;
+  x7_outcomes_json: string;
+  x7_complications_json: string;
+  x8_symptoms_json: string;
+  app_risk_level: string;
+  app_risk_level_code: number | '';
+  training_label: TrainingLabel;
 }
 
 interface Post {
@@ -148,11 +171,17 @@ interface Stats {
 export default function AdminDashboard() {
   const { t } = useLanguage();
 const { getToken, isAdmin, isSuperadmin } = useAuth();
-  const [activeTab, setActiveTab] = useState<'dashboard' | 'users' | 'records' | 'doctors' | 'clinic' | 'content' | 'clinicians'>('dashboard');
+  const [activeTab, setActiveTab] = useState<'dashboard' | 'users' | 'records' | 'trainingDataset' | 'doctors' | 'clinic' | 'content' | 'clinicians'>('dashboard');
   const [clinicians, setClinicians] = useState<UserData[]>([]);
   const [doctors, setDoctors] = useState<Doctor[]>([]);
   const [users, setUsers] = useState<UserData[]>([]);
   const [records, setRecords] = useState<RecordData[]>([]);
+  const [trainingDatasetRows, setTrainingDatasetRows] = useState<TrainingDatasetRow[]>([]);
+  const [trainingLabelDrafts, setTrainingLabelDrafts] = useState<Record<string, TrainingLabel>>({});
+  const [trainingDatasetLoading, setTrainingDatasetLoading] = useState(false);
+  const [trainingDatasetError, setTrainingDatasetError] = useState('');
+  const [trainingDatasetSaving, setTrainingDatasetSaving] = useState<Record<string, boolean>>({});
+  const [isExportingTrainingDataset, setIsExportingTrainingDataset] = useState(false);
   const [posts, setPosts] = useState<Post[]>([]);
   const [gallery, setGallery] = useState<GalleryItem[]>([]);
   const [wearables, setWearables] = useState<WearableAdmin[]>([]);
@@ -193,6 +222,46 @@ const { getToken, isAdmin, isSuperadmin } = useAuth();
   useEffect(() => {
     fetchAllData();
   }, []);
+
+  useEffect(() => {
+    if (activeTab !== 'trainingDataset') return undefined;
+    const token = getToken();
+    if (!token) {
+      setTrainingDatasetError('Authentication token missing. Please login again.');
+      return undefined;
+    }
+
+    let isCurrent = true;
+    setTrainingDatasetLoading(true);
+    setTrainingDatasetError('');
+    fetch(`${API_BASE_URL}/admin/lscdm-training-dataset`, {
+      headers: { Authorization: `Bearer ${token}` },
+    })
+      .then(async (response) => {
+        if (!response.ok) {
+          throw new Error(`Unable to load training dataset (HTTP ${response.status})`);
+        }
+        return response.json() as Promise<TrainingDatasetRow[]>;
+      })
+      .then((rows) => {
+        if (!Array.isArray(rows)) throw new Error('Training dataset response was invalid');
+        if (!isCurrent) return;
+        setTrainingDatasetRows(rows);
+        setTrainingLabelDrafts(Object.fromEntries(rows.map(row => [row.assessment_id, row.training_label])));
+      })
+      .catch((error: unknown) => {
+        if (!isCurrent) return;
+        console.error('Unable to load admin training dataset:', error);
+        setTrainingDatasetError(error instanceof Error ? error.message : 'Unable to load training dataset');
+      })
+      .finally(() => {
+        if (isCurrent) setTrainingDatasetLoading(false);
+      });
+
+    return () => {
+      isCurrent = false;
+    };
+  }, [activeTab, getToken]);
 
   const fetchAllData = async () => {
     setIsLoading(true);
@@ -701,6 +770,77 @@ const { getToken, isAdmin, isSuperadmin } = useAuth();
     exportToXLSX(recordsData, 'assessment_records');
   };
 
+  const saveTrainingLabel = async (assessmentId: string) => {
+    const token = getToken();
+    if (!token) {
+      toast.error('Please sign in again before saving a training label');
+      return;
+    }
+
+    setTrainingDatasetSaving(current => ({ ...current, [assessmentId]: true }));
+    try {
+      const response = await fetch(`${API_BASE_URL}/admin/lscdm-training-dataset/${encodeURIComponent(assessmentId)}/label`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ trainingLabel: trainingLabelDrafts[assessmentId] || '' }),
+      });
+      if (!response.ok) {
+        const error = await response.json();
+        throw new Error(error.error || `Unable to save training label (HTTP ${response.status})`);
+      }
+
+      const saved = await response.json() as { assessmentId: string; trainingLabel: TrainingLabel };
+      setTrainingDatasetRows(current => current.map(row => (
+        row.assessment_id === saved.assessmentId
+          ? { ...row, training_label: saved.trainingLabel }
+          : row
+      )));
+      setTrainingLabelDrafts(current => ({ ...current, [saved.assessmentId]: saved.trainingLabel }));
+      toast.success(saved.trainingLabel ? 'Reviewed training label saved' : 'Training label cleared');
+    } catch (error) {
+      console.error('Unable to save training label:', error);
+      toast.error(error instanceof Error ? error.message : 'Unable to save training label');
+    } finally {
+      setTrainingDatasetSaving(current => ({ ...current, [assessmentId]: false }));
+    }
+  };
+
+  const downloadTrainingDatasetCsv = async () => {
+    const token = getToken();
+    if (!token) {
+      toast.error('Please sign in again before downloading the dataset');
+      return;
+    }
+
+    setIsExportingTrainingDataset(true);
+    try {
+      const response = await fetch(`${API_BASE_URL}/admin/lscdm-training-dataset.csv`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!response.ok) {
+        throw new Error(`Dataset download failed with HTTP ${response.status}`);
+      }
+
+      const url = URL.createObjectURL(await response.blob());
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `mamacare_lscdm_training_dataset_${new Date().toISOString().slice(0, 10)}.csv`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      toast.success('Reviewed retraining dataset CSV downloaded');
+    } catch (error) {
+      console.error('Unable to download training dataset:', error);
+      toast.error(error instanceof Error ? error.message : 'Unable to download training dataset');
+    } finally {
+      setIsExportingTrainingDataset(false);
+    }
+  };
+
   const buildStageRiskExportRows = (sourceRecords: RecordData[]) => summarizePregnancyStageRisks(sourceRecords).map(summary => {
     const patient = users.find(user => user.id === summary.userId);
     return {
@@ -1085,6 +1225,125 @@ const { getToken, isAdmin, isSuperadmin } = useAuth();
       </CardContent>
     </Card>
   );
+
+  const renderTrainingDataset = () => {
+    const reviewedCount = trainingDatasetRows.filter(row => row.training_label !== '').length;
+    const classCounts = {
+      low: trainingDatasetRows.filter(row => row.training_label === 'low').length,
+      medium: trainingDatasetRows.filter(row => row.training_label === 'medium').length,
+      high: trainingDatasetRows.filter(row => row.training_label === 'high').length,
+    };
+    const unreviewedCount = trainingDatasetRows.length - reviewedCount;
+    const hasTrainingRows = classCounts.low > 0 && classCounts.medium > 0 && classCounts.high > 0;
+    return (
+      <Card>
+        <CardHeader className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
+          <div>
+            <CardTitle>Model Training Dataset ({trainingDatasetRows.length})</CardTitle>
+            <p className="mt-1 text-sm text-gray-600">
+              {reviewedCount} independently reviewed training labels. App risk classes are shown separately and are not copied into the training target.
+            </p>
+          </div>
+          <Button
+            variant="outline"
+            className="flex items-center gap-2"
+            onClick={downloadTrainingDatasetCsv}
+            disabled={isExportingTrainingDataset || trainingDatasetLoading || reviewedCount === 0}
+          >
+            <Download className="w-4 h-4" />
+            {isExportingTrainingDataset ? 'Preparing CSV…' : 'Download x1–x8 CSV'}
+          </Button>
+        </CardHeader>
+        <CardContent>
+          <p className="mb-4 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
+            Select a training class only after independent review for the chosen research target. The download contains only independently reviewed rows with a patient key and complete x1–x6 vital values. Blank and unusable rows are excluded automatically.
+          </p>
+          <div className="mb-4 grid gap-3 rounded-lg border border-slate-200 bg-slate-50 p-3 text-sm md:grid-cols-5">
+            <p><span className="font-semibold">{reviewedCount}</span> reviewed</p>
+            <p><span className="font-semibold">{unreviewedCount}</span> not reviewed</p>
+            <p>Low: <span className="font-semibold">{classCounts.low}</span></p>
+            <p>Medium: <span className="font-semibold">{classCounts.medium}</span></p>
+            <p>High: <span className="font-semibold">{classCounts.high}</span></p>
+          </div>
+          {reviewedCount > 0 && !hasTrainingRows && <p className="mb-4 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+            The CSV has reviewed rows, but all three low, medium, and high classes are needed for balanced three-class training.
+          </p>}
+          {trainingDatasetLoading && <div className="flex items-center gap-2 py-6 text-gray-600"><Loader2 className="h-4 w-4 animate-spin" />Loading dataset records…</div>}
+          {trainingDatasetError && <p role="alert" className="mb-4 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">{trainingDatasetError}</p>}
+          {!trainingDatasetLoading && !trainingDatasetError && trainingDatasetRows.length === 0 && <p className="py-6 text-center text-gray-500">No assessment records are available for the training dataset.</p>}
+          {trainingDatasetRows.length > 0 && <div className="overflow-x-auto">
+            <table className="min-w-[1100px] w-full border-collapse text-left text-sm">
+              <thead>
+                <tr className="border-b bg-gray-50 text-xs uppercase text-gray-600">
+                  <th className="p-3">Assessment / Patient key</th>
+                  <th className="p-3">x1–x6 vitals</th>
+                  <th className="p-3">x7 history</th>
+                  <th className="p-3">x8 symptoms</th>
+                  <th className="p-3">App class</th>
+                  <th className="p-3">Reviewed training class</th>
+                </tr>
+              </thead>
+              <tbody>
+                {trainingDatasetRows.map(row => {
+                  const draft = trainingLabelDrafts[row.assessment_id] ?? row.training_label;
+                  const isSaving = Boolean(trainingDatasetSaving[row.assessment_id]);
+                  return (
+                    <tr key={row.assessment_id} className="border-b align-top">
+                      <td className="max-w-48 p-3">
+                        <p className="font-medium" title={row.assessment_id}>{row.assessment_id.slice(0, 12)}</p>
+                        <p className="mt-1 text-xs text-gray-500" title={row.patient_key}>{row.patient_key.slice(0, 16)}</p>
+                        <p className="mt-1 text-xs text-gray-500">{row.observation_timestamp_utc ? new Date(row.observation_timestamp_utc).toLocaleString() : 'No date'}</p>
+                      </td>
+                      <td className="whitespace-nowrap p-3 text-xs">
+                        <p>Age: {row.x1_age_years === '' ? '—' : row.x1_age_years}</p>
+                        <p>BP: {row.x2_systolic_bp_mmhg === '' ? '—' : row.x2_systolic_bp_mmhg}/{row.x3_diastolic_bp_mmhg === '' ? '—' : row.x3_diastolic_bp_mmhg} mmHg</p>
+                        <p>Sugar: {row.x4_blood_sugar_mmol_l === '' ? '—' : row.x4_blood_sugar_mmol_l} mmol/L</p>
+                        <p>Temp: {row.x5_body_temp_c === '' ? '—' : row.x5_body_temp_c} °C</p>
+                        <p>Heart rate: {row.x6_heart_rate_bpm === '' ? '—' : row.x6_heart_rate_bpm} bpm</p>
+                      </td>
+                      <td className="max-w-64 p-3 text-xs">
+                        <p>Status: {row.x7_history_status.replaceAll('_', ' ')}</p>
+                        <p className="mt-1 break-words">Outcomes: {row.x7_outcomes_json || '[]'}</p>
+                        <p className="mt-1 break-words">Complications: {row.x7_complications_json || '[]'}</p>
+                      </td>
+                      <td className="max-w-48 p-3 break-words text-xs">{row.x8_symptoms_json || '[]'}</td>
+                      <td className="p-3 capitalize">{row.app_risk_level || 'Not recorded'}</td>
+                      <td className="p-3">
+                        <div className="flex min-w-48 flex-col gap-2">
+                          <select
+                            aria-label={`Training class for assessment ${row.assessment_id}`}
+                            className="rounded-md border border-gray-300 bg-white px-2 py-1.5"
+                            value={draft}
+                            onChange={event => setTrainingLabelDrafts(current => ({
+                              ...current,
+                              [row.assessment_id]: event.target.value as TrainingLabel,
+                            }))}
+                          >
+                            <option value="">Not reviewed</option>
+                            <option value="low">Low</option>
+                            <option value="medium">Medium</option>
+                            <option value="high">High</option>
+                          </select>
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            onClick={() => saveTrainingLabel(row.assessment_id)}
+                            disabled={isSaving || draft === row.training_label}
+                          >
+                            {isSaving ? 'Saving…' : 'Save reviewed label'}
+                          </Button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>}
+        </CardContent>
+      </Card>
+    );
+  };
 
   const renderRecords = () => (
     <Card>
@@ -1780,6 +2039,9 @@ const { getToken, isAdmin, isSuperadmin } = useAuth();
                               {(record.result.vitalContributions || []).length > 0 ? record.result.vitalContributions?.map((item) => (
                                 <p key={item.feature}>{item.label}: +{item.contribution} ({item.value})</p>
                               )) : <p>No abnormal vital contribution detected.</p>}
+                              {(record.result.measurementFlags || []).map((item) => (
+                                <p key={`flag-${item.feature}`} className="text-amber-700">{item.label}: {item.value} {item.unit} — {item.reason}</p>
+                              ))}
                             </div>
                             <div>
                               <p className="font-semibold text-gray-800">Symptoms correlated with vitals</p>
@@ -1877,6 +2139,7 @@ const { getToken, isAdmin, isSuperadmin } = useAuth();
             { id: 'dashboard', label: t('dashboard'), icon: LayoutDashboard },
             { id: 'users', label: t('users'), icon: Users },
             { id: 'records', label: t('records'), icon: Activity },
+            { id: 'trainingDataset', label: 'Training Dataset', icon: Table2 },
             { id: 'doctors', label: t('doctors'), icon: Stethoscope },
             { id: 'content', label: t('content'), icon: BookOpen },
             { id: 'clinic', label: 'Clinic Access', icon: Calendar },
@@ -1900,6 +2163,7 @@ const { getToken, isAdmin, isSuperadmin } = useAuth();
         {activeTab === 'dashboard' && renderDashboard()}
         {activeTab === 'users' && renderUsers()}
         {activeTab === 'records' && renderRecords()}
+        {activeTab === 'trainingDataset' && renderTrainingDataset()}
         {activeTab === 'doctors' && renderDoctors()}
         {activeTab === 'content' && renderContentManagement()}
         {activeTab === 'clinic' && renderClinicAccess()}
