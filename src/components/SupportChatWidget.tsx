@@ -34,19 +34,21 @@ export default function SupportChatWidget() {
             </button>
           </div>
 
-          <div className="h-[calc(100%-64px)] bg-slate-50">
+          <div className="h-[calc(100%-64px)]">
             <AIChat />
           </div>
         </div>
       )}
 
-      <Button
-        className="bg-mamacare-coral hover:bg-mamacare-coral-dark text-white rounded-full shadow-xl flex items-center gap-2 px-4 py-3"
-        onClick={() => setIsOpen(true)}
-      >
-        <MessageCircle className="w-4 h-4" />
-        <span className="hidden sm:inline">MamaCare 24/7 AI Support</span>
-      </Button>
+      {!isOpen && (
+        <Button
+          className="bg-mamacare-coral hover:bg-mamacare-coral-dark text-white rounded-full shadow-xl flex items-center gap-2 px-4 py-3"
+          onClick={() => setIsOpen(true)}
+        >
+          <MessageCircle className="w-4 h-4" />
+          <span className="hidden sm:inline">MamaCare 24/7 AI Support</span>
+        </Button>
+      )}
     </div>
   );
 }

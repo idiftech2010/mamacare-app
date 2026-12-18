@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Send, Bot } from 'lucide-react';
+import { Send } from 'lucide-react';
 import { Button } from './ui/button';
 import { Input } from './ui/input';
 import { API_BASE_URL } from '@/lib/api';
@@ -45,11 +45,8 @@ export default function AIChat() {
   };
 
   return (
-    <div className="flex flex-col h-[500px] border rounded-lg bg-white shadow-sm">
-      <div className="p-4 border-b bg-mamacare-coral text-white font-bold flex items-center gap-2">
-        <Bot size={20} /> MamaCare Advisor
-      </div>
-      <div className="flex-1 overflow-y-auto p-4 space-y-4">
+    <div className="flex h-full min-h-0 flex-col">
+      <div className="flex-1 min-h-0 overflow-y-auto p-4 space-y-4">
         {messages.map((m, i) => (
           <div key={i} className={`flex ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}>
             <div className={`p-3 rounded-lg max-w-[80%] ${m.role === 'user' ? 'bg-mamacare-coral text-white' : 'bg-gray-100'}`}>
@@ -65,7 +62,7 @@ export default function AIChat() {
           </div>
         )}
       </div>
-      <div className="p-4 border-t flex gap-2">
+      <div className="flex gap-2 border-t bg-white p-4">
         <Input 
           value={input} 
           onChange={(e) => setInput(e.target.value)} 
